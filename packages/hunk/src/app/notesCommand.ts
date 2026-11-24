@@ -12,10 +12,12 @@ import type { NotesCommandInput } from "../core/run/commandInputs";
 import type { ExtensionReviewNoteStoreTarget } from "../extension-api/types";
 import {
   builtInNoteStoreDirectory,
+  listArchivedNotes,
   listSavedReviews,
   removeGoneSavedReviews,
   removeSavedReview,
   removeSavedReviewsChangedBefore,
+  type ArchivedReviewNote,
   type SavedReviewSummary,
 } from "../extensions/default/core/notes";
 import { reviewNoteStoreTarget } from "../extensions/noteStoreTarget";
@@ -89,6 +91,46 @@ function formatList(reviews: readonly SavedReviewSummary[], home: string) {
     .join("\n")}\n`;
 }
 
+/** Render a note's file and line range, e.g. `src/a.ts:12` or `src/a.ts:4-6`. */
+function formatArchiveLocation(entry: ArchivedReviewNote) {
+  const range = entry.record.note.anchor.newRange ?? entry.record.note.anchor.oldRange;
+  if (!range) return entry.record.filePath;
+  return range[0] === range[1]
+    ? `${entry.record.filePath}:${range[0]}`
+    : `${entry.record.filePath}:${range[0]}-${range[1]}`;
+}
+
+/** Render an archived note's commit column (logical id or short hash, or `(uncommitted)`). */
+function formatArchiveCommit(entry: ArchivedReviewNote) {
+  if (!entry.commit) return "(uncommitted)";
+  return entry.commit.logicalId
+    ? entry.commit.logicalId.slice(0, 12)
+    : entry.commit.revisionId.slice(0, 12);
+}
+
+/** Render the archived notes listing as an aligned table. */
+function formatArchiveList(entries: readonly ArchivedReviewNote[]) {
+  if (entries.length === 0) return "No archived notes.\n";
+  const rows = entries.map((entry) => [
+    formatArchiveCommit(entry),
+    formatTime(new Date(entry.archivedAt)),
+    formatArchiveLocation(entry),
+    entry.record.note.author ?? entry.record.note.source,
+    entry.record.note.summary.replace(/\s+/g, " ").trim(),
+  ]);
+  const header = ["COMMIT", "ARCHIVED", "FILE", "AUTHOR", "SUMMARY"];
+  const widths = header.map((title, column) =>
+    Math.max(title.length, ...rows.map((row) => row[column]!.length)),
+  );
+  return `${[header, ...rows]
+    .map((row) =>
+      row
+        .map((cell, column) => (column === row.length - 1 ? cell : cell.padEnd(widths[column]!)))
+        .join("  "),
+    )
+    .join("\n")}\n`;
+}
+
 /** Find the full key of a review from a key or a unique prefix of one, as `list` prints them. */
 async function resolveKey(directory: string, key: string) {
   const matches = (await listSavedReviews(directory)).filter((review) =>
@@ -125,6 +167,14 @@ export async function runNotesCommand(
           2,
         )}\n`
       : formatList(reviews, home);
+  }
+
+  if (input.action === "archive") {
+    const entries = await listArchivedNotes(directory, {
+      ...(input.file !== undefined ? { file: input.file } : {}),
+      ...(input.commit !== undefined ? { commit: input.commit } : {}),
+    });
+    return json ? `${JSON.stringify({ entries }, null, 2)}\n` : formatArchiveList(entries);
   }
 
   let removed: string[];

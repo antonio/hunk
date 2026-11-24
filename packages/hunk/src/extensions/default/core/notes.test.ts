@@ -16,11 +16,18 @@ import type {
   ExtensionStoredReviewNoteRecord,
 } from "../../../extension-api/types";
 import {
+  appendArchivedNotes,
+  archiveFilePath,
+  attachBuiltInNoteArchiver,
   builtInNoteStoreDirectory,
   createFileNoteStore,
+  getBuiltInNoteArchiver,
+  listArchivedNotes,
   listSavedReviews,
   removeGoneSavedReviews,
+  removeSavedReviewsChangedBefore,
   savedReviewNotesPath,
+  type ArchivedReviewNote,
 } from "./notes";
 
 // Expected values come from the plan's built-in store checks (task note "Embed Hunk as a
@@ -239,5 +246,126 @@ describe("pruning saved reviews whose subject is gone", () => {
       "bb04",
       "bb05",
     ]);
+  });
+});
+
+describe("archived stale notes", () => {
+  // Expected values come from Antonio's archive design (task note, 2026-11-24 and D1,
+  // 2026-11-30): archived notes live in a private archive file under the notes directory that
+  // active-review listing, clearing, and pruning never touch; appending is atomic and
+  // idempotent by note id; listing filters by file path and by commit revision or logical id;
+  // and the host attaches its archiver per built-in store instance.
+
+  function createArchivedEntry(
+    id: string,
+    overrides: Partial<ArchivedReviewNote> & { filePath?: string } = {},
+  ): ArchivedReviewNote {
+    const { filePath = "src/alpha.ts", ...rest } = overrides;
+    return {
+      record: { ...createTestRecord(id), filePath },
+      archivedAt: "2026-11-30T10:00:00.000Z",
+      sourceTarget: { key: "aa01", operation: "vcs", spec: ["unstaged", ""], repoRoot: "/repo" },
+      ...rest,
+    };
+  }
+
+  // Passes when archived notes are stored privately, deduplicated on repeat writes, invisible to
+  // saved-review listing/clearing/pruning, and filtered by file path or commit revision/logicalId.
+  test("stores archived notes privately, keeps them out of saved-review cleanup, and filters them", async () => {
+    const directory = createTestNotesDirectory();
+    const first = createArchivedEntry("1", {
+      filePath: "src/alpha.ts",
+      archivedAt: "2026-11-29T10:00:00.000Z",
+      commit: { revisionId: "a1b2c3d4e5f6", logicalId: "kkmpptxz" },
+    });
+    const second = createArchivedEntry("2", {
+      filePath: "src/beta.ts",
+      archivedAt: "2026-11-30T10:00:00.000Z",
+      commit: { revisionId: "998877665544" },
+    });
+    const uncommitted = createArchivedEntry("3", {
+      filePath: "src/alpha.ts",
+      archivedAt: "2026-11-28T10:00:00.000Z",
+    });
+
+    await appendArchivedNotes(directory, [first, second]);
+    // Appending a duplicate note id updates/keeps one entry rather than duplicating it.
+    await appendArchivedNotes(directory, [first, uncommitted]);
+
+    const file = archiveFilePath(directory);
+    expect(existsSync(file)).toBe(true);
+    if (process.platform !== "win32") {
+      expect(statSync(file).mode & 0o777).toBe(0o600);
+    }
+
+    // Active-review management commands must never see or delete the archive.
+    expect(await listSavedReviews(directory)).toEqual([]);
+    expect(await removeSavedReviewsChangedBefore(directory)).toEqual([]);
+    expect(await removeGoneSavedReviews(directory, {})).toEqual([]);
+    expect(existsSync(file)).toBe(true);
+
+    // Default listing is newest archived first.
+    expect((await listArchivedNotes(directory)).map((entry) => entry.record.note.id)).toEqual([
+      "user:2",
+      "user:1",
+      "user:3",
+    ]);
+    // File filter normalizes leading `./` and Windows separators.
+    expect(
+      (await listArchivedNotes(directory, { file: "./src\\alpha.ts" })).map(
+        (entry) => entry.record.note.id,
+      ),
+    ).toEqual(["user:1", "user:3"]);
+    // Commit filter matches prefix of revisionId or logicalId, case-insensitively.
+    expect(
+      (await listArchivedNotes(directory, { commit: "A1B2C3" })).map(
+        (entry) => entry.record.note.id,
+      ),
+    ).toEqual(["user:1"]);
+    expect(
+      (await listArchivedNotes(directory, { commit: "kkmp" })).map((entry) => entry.record.note.id),
+    ).toEqual(["user:1"]);
+  });
+
+  // Passes when an interrupted archive write leaves the previous archive intact and a subsequent
+  // write succeeds cleanly.
+  test("leaves the previous archive intact when a write fails", async () => {
+    const directory = createTestNotesDirectory();
+    const first = createArchivedEntry("user:1");
+    await appendArchivedNotes(directory, [first]);
+    const before = readFileSync(archiveFilePath(directory), "utf8");
+
+    if (process.platform !== "win32") {
+      const archiveDir = join(directory, "archive");
+      chmodSync(archiveDir, 0o500);
+      try {
+        await expect(
+          appendArchivedNotes(directory, [createArchivedEntry("user:2")]),
+        ).rejects.toThrow();
+      } finally {
+        chmodSync(archiveDir, 0o700);
+      }
+      expect(readFileSync(archiveFilePath(directory), "utf8")).toBe(before);
+    }
+  });
+
+  // Passes when attachBuiltInNoteArchiver binds an archiver to one built-in store instance only
+  // and its returned detach function removes it without affecting another instance.
+  test("attaches and detaches a host archiver per built-in store instance", () => {
+    const directory = createTestNotesDirectory();
+    const firstStore = createFileNoteStore(directory);
+    const secondStore = createFileNoteStore(directory);
+    const archiver = {
+      prepareArchive: async () => [],
+      commitArchive: async () => {},
+    };
+
+    expect(getBuiltInNoteArchiver(firstStore)).toBeUndefined();
+    const detach = attachBuiltInNoteArchiver(firstStore, archiver);
+    expect(getBuiltInNoteArchiver(firstStore)).toBe(archiver);
+    expect(getBuiltInNoteArchiver(secondStore)).toBeUndefined();
+
+    detach();
+    expect(getBuiltInNoteArchiver(firstStore)).toBeUndefined();
   });
 });

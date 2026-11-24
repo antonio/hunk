@@ -20,11 +20,19 @@
 import { useEffect, useMemo } from "react";
 import { reviewNoteStoreTarget } from "../../extensions/noteStoreTarget";
 import type { AppBootstrap, ReloadContext } from "../../core/bootstrap";
+import type { ReviewNoteRevision } from "../../core/review/noteRecords";
 import type { ReviewStore } from "../../core/review/store";
+import type {
+  ExtensionReviewNoteStoreTarget,
+  ExtensionStoredReviewNoteRecord,
+} from "../../extension-api/types";
 import {
+  appendArchivedNotes,
+  attachBuiltInNoteArchiver,
   BUILT_IN_NOTE_STORE_ID,
   builtInNoteStoreDirectory,
   removeGoneSavedReviews,
+  type ArchivedReviewNote,
   type CommitCheck,
 } from "../../extensions/default/core/notes";
 import { createNoteStoreSync } from "../../extensions/noteStoreSync";
@@ -62,18 +70,30 @@ function noteStoreLabel({ store, extensionId }: RegisteredNoteStore) {
   return `${store.id} (extension ${extensionId})`;
 }
 
+/** Resolves the commit one stale note belongs to when archiving it. */
+export type ArchivedNoteCommitResolver = (
+  target: ExtensionReviewNoteStoreTarget,
+  record: ExtensionStoredReviewNoteRecord,
+) => Promise<ReviewNoteRevision | undefined>;
+
 /** Sync the mounted review's notes with the active note store, if one is registered. */
 export function useNoteStoreSync({
   bootstrap,
   extensions,
   reviewStore,
   openCommitCheck,
+  readHeadRevision,
+  createArchiveCommitResolver,
 }: {
   bootstrap: Pick<AppBootstrap, "input" | "reloadContext" | "review">;
   extensions?: ExtensionLoadResult;
   reviewStore: ReviewStore;
   /** Opens the check that decides whether reviewed commits of this session's repository are gone. */
   openCommitCheck?: (context: ReloadContext) => CommitCheck | undefined;
+  /** Reads the repository's current head revision once per newly saved note batch. */
+  readHeadRevision?: (context: ReloadContext) => Promise<ReviewNoteRevision | undefined>;
+  /** Builds a cached commit resolver for one stale-note archive batch. */
+  createArchiveCommitResolver?: (context: ReloadContext) => ArchivedNoteCommitResolver;
 }) {
   const target = useMemo(
     () => reviewNoteStoreTarget(bootstrap),
@@ -120,6 +140,7 @@ export function useNoteStoreSync({
     if (!extensions || !active || !target) return;
 
     const storeLabel = noteStoreLabel(active);
+    const builtInActive = isBuiltInNoteStore(active);
 
     const sync = createNoteStoreSync({
       store: active.store,
@@ -127,15 +148,55 @@ export function useNoteStoreSync({
       target,
       reviewStore,
       notify: (message, type) => extensions.context.notify(message, type),
+      ...(builtInActive && readHeadRevision
+        ? { readRevision: () => readHeadRevision(bootstrap.reloadContext) }
+        : {}),
     });
+
+    const detachArchiver = builtInActive
+      ? attachBuiltInNoteArchiver(active.store, {
+          async prepareArchive(noteIds) {
+            await sync.loaded;
+            await sync.flush();
+            const resolveCommit = createArchiveCommitResolver?.(bootstrap.reloadContext);
+            const archivedAt = new Date().toISOString();
+            const entries: ArchivedReviewNote[] = [];
+            for (const noteId of noteIds) {
+              const record = sync.recordedRecord(noteId);
+              if (!record) continue;
+              const commit = resolveCommit ? await resolveCommit(target, record) : undefined;
+              entries.push({
+                record,
+                archivedAt,
+                sourceTarget: target,
+                ...(commit ? { commit } : {}),
+              });
+            }
+            return entries;
+          },
+          async commitArchive(entries) {
+            await appendArchivedNotes(builtInNoteStoreDirectory(process.env), entries);
+          },
+        })
+      : undefined;
+
     const flushes = extensions.registry.noteStoreFlushes;
     const flush = () => sync.flush();
     flushes.add(flush);
     return () => {
+      detachArchiver?.();
       sync.dispose();
       // A save already running for this target still has to land before the session exits.
       void sync.flush().finally(() => flushes.delete(flush));
     };
     // The target object is rebuilt from its inputs; its key is what identifies the review.
-  }, [extensions, reviewStore, saveNotes, targetKey]);
+  }, [
+    extensions,
+    reviewStore,
+    saveNotes,
+    targetKey,
+    readHeadRevision,
+    createArchiveCommitResolver,
+    bootstrap.reloadContext,
+  ]);
 }

@@ -145,4 +145,23 @@ describe("review note records", () => {
       selectReviewNoteRecords(reloaded, { recorded }).map((record) => record.anchorText),
     ).toEqual([{ new: ["a0"] }, { new: ["a0"] }]);
   });
+
+  // Source: archive design (task note, 2026-11-24) — each saved note keeps the revision it was
+  // first recorded at across later saves so archiving can find which commit introduced its lines.
+  // Passes when recordedRevision survives a subsequent selectReviewNoteRecords call.
+  test("preserves recordedRevision from earlier saved records", () => {
+    const saved = createTestNotedState();
+    const first = selectReviewNoteRecords(saved).map((record) => ({
+      ...record,
+      recordedRevision: { revisionId: "abc1234", logicalId: "change-1" },
+    }));
+    const recorded = new Map(first.map((record) => [record.note.id, record]));
+
+    expect(
+      selectReviewNoteRecords(saved, { recorded }).map((record) => record.recordedRevision),
+    ).toEqual([
+      { revisionId: "abc1234", logicalId: "change-1" },
+      { revisionId: "abc1234", logicalId: "change-1" },
+    ]);
+  });
 });

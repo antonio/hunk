@@ -142,4 +142,46 @@ describe("buildExtensionAppCommands", () => {
     expect(conflicts).toEqual([]);
     expect(dispatchAppCommand(commands, chordEvent("s"))?.id).toBe("meta.steal-s");
   });
+
+  // Source: archive decision D1b (task note, 2026-11-30) — ExtensionCommand.isEnabled() controls
+  // whether an extension command can dispatch or appear in menus, failing closed when it throws.
+  // Passes when a disabled or throwing command does not dispatch and returns false from isEnabled,
+  // and dispatches once its predicate returns true.
+  test("forwards isEnabled and fails closed when an extension predicate throws", () => {
+    let enabled = false;
+    const ran: string[] = [];
+    const { commands } = buildExtensionAppCommands({
+      registered: [
+        {
+          extensionId: "meta",
+          command: { id: "guarded", title: "Guarded", key: "X", isEnabled: () => enabled },
+          handler: () => {},
+        },
+        {
+          extensionId: "meta",
+          command: {
+            id: "broken",
+            title: "Broken",
+            key: "Y",
+            isEnabled: () => {
+              throw new Error("boom");
+            },
+          },
+          handler: () => {},
+        },
+      ],
+      builtins: builtinCommandMatchProbes(),
+      runCommand: (registered) => ran.push(registered.command.id),
+    });
+
+    expect(commands[0]?.isEnabled?.()).toBe(false);
+    expect(dispatchAppCommand(commands, chordEvent("X"))).toBeUndefined();
+    expect(commands[1]?.isEnabled?.()).toBe(false);
+    expect(dispatchAppCommand(commands, chordEvent("Y"))).toBeUndefined();
+
+    enabled = true;
+    expect(commands[0]?.isEnabled?.()).toBe(true);
+    expect(dispatchAppCommand(commands, chordEvent("X"))?.id).toBe("meta.guarded");
+    expect(ran).toEqual(["guarded"]);
+  });
 });

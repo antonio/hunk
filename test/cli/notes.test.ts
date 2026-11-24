@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { prepareStartupPlan } from "../../packages/hunk/src/app/startup";
 import {
+  appendArchivedNotes,
   builtInNoteStoreDirectory,
   createFileNoteStore,
   savedReviewNotesPath,
@@ -231,4 +232,84 @@ describe("hunk notes CLI contract", () => {
       expect(existsSync(savedReviewNotesPath(workspace.directory, { key }))).toBe(false);
     },
   );
+
+  // Source: archive design (task note, 2026-11-24) — `hunk notes archive` prints archived stale
+  // notes with commit, file, author, and summary, and filters by --file and --commit in text and
+  // JSON forms. Passes when empty archive, full listing, --file, --commit (by SHA and logicalId),
+  // and --json each return the expected entries.
+  test("lists and filters archived notes with hunk notes archive", async () => {
+    const workspace = createTestWorkspace();
+    expect(workspace.hunk("notes", "archive").stdout).toBe("No archived notes.\n");
+
+    await appendArchivedNotes(workspace.directory, [
+      {
+        record: {
+          note: {
+            id: "user:a1",
+            source: "user",
+            fileKey: "f1",
+            anchor: { intersectingHunkIndices: [0], newRange: [12, 12] },
+            summary: "Explain fallback branch",
+            author: "antonio",
+            editable: true,
+          },
+          filePath: "src/alpha.ts",
+          contentIdentity: "c1",
+          anchorText: { new: ["return fallback;"] },
+        },
+        archivedAt: "2026-11-30T10:00:00.000Z",
+        sourceTarget: {
+          key: "k1",
+          operation: "vcs",
+          spec: ["unstaged", ""],
+          repoRoot: workspace.repo,
+        },
+        commit: { revisionId: "a1b2c3d4e5f60000000000000000000000000000", logicalId: "kkmpptxz" },
+      },
+      {
+        record: {
+          note: {
+            id: "agent:b1",
+            source: "agent",
+            fileKey: "f2",
+            anchor: { intersectingHunkIndices: [0], newRange: [4, 6] },
+            summary: "Check retry cap",
+            author: "reviewer",
+            editable: false,
+          },
+          filePath: "src/beta.ts",
+          contentIdentity: "c2",
+        },
+        archivedAt: "2026-11-29T09:00:00.000Z",
+        sourceTarget: {
+          key: "k2",
+          operation: "vcs",
+          spec: ["unstaged", ""],
+          repoRoot: workspace.repo,
+        },
+      },
+    ]);
+
+    const text = workspace.hunk("notes", "archive").stdout;
+    expect(text).toContain("kkmpptxz");
+    expect(text).toContain("src/alpha.ts");
+    expect(text).toContain("Explain fallback branch");
+    expect(text).toContain("(uncommitted)");
+    expect(text).toContain("src/beta.ts");
+
+    const byFile = JSON.parse(
+      workspace.hunk("notes", "archive", "--file", "./src/alpha.ts", "--json").stdout,
+    ) as { entries: Array<{ record: { note: { id: string } } }> };
+    expect(byFile.entries.map((entry) => entry.record.note.id)).toEqual(["user:a1"]);
+
+    const byCommit = JSON.parse(
+      workspace.hunk("notes", "archive", "--commit", "a1b2c3", "--json").stdout,
+    ) as { entries: Array<{ record: { note: { id: string } } }> };
+    expect(byCommit.entries.map((entry) => entry.record.note.id)).toEqual(["user:a1"]);
+
+    const byChange = JSON.parse(
+      workspace.hunk("notes", "archive", "--commit", "kkmp", "--json").stdout,
+    ) as { entries: Array<{ record: { note: { id: string } } }> };
+    expect(byChange.entries.map((entry) => entry.record.note.id)).toEqual(["user:a1"]);
+  });
 });

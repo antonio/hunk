@@ -263,4 +263,75 @@ describe("note store sync", () => {
       ["mcp:this-review", "user:saved"],
     ]);
   });
+
+  // Source: archive design (task note, 2026-11-24) — on first save, each new note records the
+  // repository's current revision (plus logicalId when present) and keeps it across later saves
+  // and reloads; sync exposes recordedRecord(id) so the host archiver reads the original lines
+  // and revision. Passes when first-saved and restored notes keep their own revisions and
+  // malformed recordedRevision records are skipped on load.
+  test("records each new note's revision once and preserves it across reloads", async () => {
+    const [base] = createTestSavedRecords();
+    const restoredWithRev = {
+      ...base!,
+      recordedRevision: { revisionId: "rev-old", logicalId: "change-old" },
+    };
+    const badRev = {
+      ...base!,
+      note: { ...base!.note, id: "user:bad-rev" },
+      recordedRevision: { revisionId: "" },
+    };
+    const { store, saves } = createTestNoteStore(
+      async () => [restoredWithRev, badRev] as unknown as ExtensionStoredReviewNoteRecord[],
+    );
+    const reviewStore = createReviewStore(createTestReviewDocument(["alpha"]));
+    let head = { revisionId: "rev-1", logicalId: "change-1" };
+    let revisionReads = 0;
+    const sync = createNoteStoreSync({
+      store,
+      storeLabel: "test-store",
+      target: TARGET,
+      reviewStore,
+      notify: () => {},
+      readRevision: async () => {
+        revisionReads += 1;
+        return head;
+      },
+    });
+    await sync.loaded;
+
+    expect(sync.recordedRecord("user:saved")?.recordedRevision).toEqual({
+      revisionId: "rev-old",
+      logicalId: "change-old",
+    });
+    expect(sync.recordedRecord("user:bad-rev")).toBeUndefined();
+
+    writeTestNote(reviewStore, "mcp:first");
+    await sync.flush();
+    head = { revisionId: "rev-2", logicalId: "change-2" };
+    writeTestNote(reviewStore, "mcp:second");
+    await sync.flush();
+
+    expect(revisionReads).toBe(2);
+    expect(sync.recordedRecord("mcp:first")?.recordedRevision).toEqual({
+      revisionId: "rev-1",
+      logicalId: "change-1",
+    });
+    expect(sync.recordedRecord("mcp:second")?.recordedRevision).toEqual({
+      revisionId: "rev-2",
+      logicalId: "change-2",
+    });
+    const lastSave = saves.at(-1)!;
+    expect(lastSave.find(({ note }) => note.id === "user:saved")?.recordedRevision).toEqual({
+      revisionId: "rev-old",
+      logicalId: "change-old",
+    });
+    expect(lastSave.find(({ note }) => note.id === "mcp:first")?.recordedRevision).toEqual({
+      revisionId: "rev-1",
+      logicalId: "change-1",
+    });
+    expect(lastSave.find(({ note }) => note.id === "mcp:second")?.recordedRevision).toEqual({
+      revisionId: "rev-2",
+      logicalId: "change-2",
+    });
+  });
 });

@@ -894,6 +894,28 @@ describe("registerCommand", () => {
     expect(registry.commands).toEqual([]);
     expect(issues[0]?.message).toContain("handler function");
   });
+
+  // Source: archive decision D1b — untrusted extension input is checked at registration.
+  // Passes when a non-function isEnabled fails registration with an error and leaves no command.
+  test("refuses a command whose isEnabled is not a function", () => {
+    const registry = createEmptyExtensionRegistry();
+    const issues: ExtensionLoadIssue[] = [];
+
+    runExtensionFactory({
+      metadata: bundledMetadata("bad-enabled"),
+      registry,
+      issues,
+      factory: (hunk) => {
+        hunk.registerCommand(
+          { id: "toggle", title: "Toggle", isEnabled: true as unknown as () => boolean },
+          () => {},
+        );
+      },
+    });
+
+    expect(registry.commands).toEqual([]);
+    expect(issues[0]?.message).toContain("isEnabled must be a function");
+  });
 });
 
 describe("toInternalVcsAdapter detection ids", () => {
