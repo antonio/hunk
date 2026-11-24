@@ -108,6 +108,17 @@ export function buildExtensionAppCommands(
       keyLabels: bound.map((binding) => formatKeyChord(binding.chord)),
       publicToExtensions: false,
       match: (key) => bound.some((binding) => binding.match(key)),
+      ...(command.isEnabled
+        ? {
+            isEnabled: () => {
+              try {
+                return Boolean(command.isEnabled?.());
+              } catch {
+                return false;
+              }
+            },
+          }
+        : {}),
       run: () => options.runCommand(registered),
       closesMenu: true,
     });

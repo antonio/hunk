@@ -2,6 +2,10 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createPtyHarness } from "./harness";
+import {
+  builtInNoteStoreDirectory,
+  listArchivedNotes,
+} from "../../packages/hunk/src/extensions/default/core/notes";
 
 const harness = createPtyHarness();
 
@@ -205,6 +209,88 @@ describe("saved notes (PTY)", () => {
       expect(savedReviewFiles(stateHome)).toEqual([]);
     } finally {
       inMain.close();
+    }
+  });
+
+  // Source: Antonio's archive decisions (task note, 2026-11-24 and 2026-11-30) — "Archive stale
+  // notes…" is hidden when saving is off, shown when `--save-notes` is on, attributes a committed
+  // working-tree note to its commit, writes it to the archive, and removes it from the review.
+  test("hides Archive stale notes when saving is off and archives committed stale notes when on", async () => {
+    const configHome = harness.createIsolatedConfigHome();
+    const stateHome = harness.createIsolatedConfigHome();
+    const fixture = harness.createTwoFileRepoFixture();
+    const git = (...args: string[]) => {
+      const result = Bun.spawnSync(["git", ...args], {
+        cwd: fixture.dir,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(result.exitCode).toBe(0);
+      return result.stdout.toString().trim();
+    };
+
+    // 1. Saving off: Agent menu omits "Archive stale notes…".
+    const withoutSave = await harness.launchHunk({
+      args: ["diff", "--mode", "unified"],
+      cwd: fixture.dir,
+      cols: 140,
+      rows: 30,
+      env: { XDG_CONFIG_HOME: configHome, XDG_STATE_HOME: stateHome },
+    });
+    try {
+      await withoutSave.waitForText(/alpha\.ts/, { timeout: 20_000 });
+      const agentMenu = await harness.clickAndWaitForText(withoutSave, /Agent/, /Agent notes/, {
+        timeout: 5_000,
+      });
+      expect(agentMenu).not.toContain("Archive stale notes");
+    } finally {
+      withoutSave.close();
+    }
+
+    // 2. Saving on: add note on uncommitted alpha.ts, commit it, edit alpha.ts and reload so
+    // the note goes stale, then archive it via Agent → Archive stale notes….
+    const session = await harness.launchHunk({
+      args: ["diff", "--mode", "unified", "--save-notes"],
+      cwd: fixture.dir,
+      cols: 140,
+      rows: 30,
+      env: { XDG_CONFIG_HOME: configHome, XDG_STATE_HOME: stateHome },
+    });
+    try {
+      await session.waitForText(/alpha\.ts/, { timeout: 20_000 });
+      await harness.ensureKeyboardIsLive(session);
+      await harness.pressAndWaitForText(session, "c", /Draft note/, { timeout: 5_000 });
+      await session.type("Explain why alpha changed.");
+      await harness.pressAndWaitForText(session, ["ctrl", "s"], /Your note/, { timeout: 5_000 });
+      await waitForSavedNotes(stateHome);
+
+      // Commit alpha.ts (preserving the noted line), then modify alpha.ts so reload marks stale.
+      git("add", "alpha.ts");
+      git("commit", "-qm", "commit alpha");
+      const committedSha = git("rev-parse", "HEAD");
+      writeFileSync(join(fixture.dir, "alpha.ts"), "export const alpha = 99;\n");
+
+      await session.press("r");
+      await session.waitForText(/99/, { timeout: 10_000 });
+
+      await harness.clickAndWaitForText(session, /Agent/, /Archive stale notes/, {
+        timeout: 5_000,
+      });
+      await harness.clickAndWaitForText(session, /Archive stale notes/, /Archive 1 stale note\?/, {
+        timeout: 5_000,
+      });
+      await harness.pressAndWaitForText(session, "return", /Archived 1 stale note\./, {
+        timeout: 10_000,
+      });
+
+      const archived = await listArchivedNotes(
+        builtInNoteStoreDirectory({ XDG_STATE_HOME: stateHome }),
+      );
+      expect(archived).toHaveLength(1);
+      expect(archived[0]?.record.note.summary).toBe("Explain why alpha changed.");
+      expect(archived[0]?.commit).toEqual({ revisionId: committedSha });
+    } finally {
+      session.close();
     }
   });
 });

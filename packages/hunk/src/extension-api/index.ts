@@ -122,6 +122,7 @@ export type {
   ExtensionReviewNoteTarget,
   ExtensionReviewNoteWriteResult,
   ExtensionNoteStore,
+  ExtensionReviewNoteRevision,
   ExtensionReviewNoteStoreTarget,
   ExtensionStoredReviewNote,
   ExtensionStoredReviewNoteRecord,

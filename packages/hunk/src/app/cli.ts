@@ -489,6 +489,22 @@ export const CLI_REFERENCE_COMMANDS = {
       { flag: "--json", description: "emit structured JSON" },
     ],
   },
+  "notes-archive": {
+    path: "notes archive",
+    summary: "list stale notes archived from reviews",
+    synopsis: ["hunk notes archive [--file <path>] [--commit <rev>] [--json]"],
+    details: [
+      "Lists stale notes moved out of reviews by **Agent → Archive stale notes…**, newest first. Filter by file path or by commit hash / Jujutsu change id prefix.",
+    ],
+    options: [
+      { flag: "--file <path>", description: "show only archived notes written on this file" },
+      {
+        flag: "--commit <rev>",
+        description: "show only archived notes attributed to this commit or change id prefix",
+      },
+      { flag: "--json", description: "emit structured JSON" },
+    ],
+  },
   "extension-install": {
     path: "extension install",
     summary: "install a shared extension from Git or npm",
@@ -2557,6 +2573,7 @@ async function parseUpdateCommand(
 const NOTES_HELP = [
   "Usage:",
   "  hunk notes list [--json]",
+  "  hunk notes archive [--file <path>] [--commit <rev>] [--json]",
   "  hunk notes clear [<review command> [args...]] | --key <key> | --all",
   "  hunk notes prune [--older-than <age>]",
   "",
@@ -2582,7 +2599,7 @@ function parseNoteAge(value: string) {
   return Number(match[1]) * AGE_UNITS_MS[match[2]!]!;
 }
 
-/** Parse `hunk notes list|clear|prune`. */
+/** Parse `hunk notes list|archive|clear|prune`. */
 async function parseNotesCommand(
   tokens: string[],
   argv: string[],
@@ -2592,9 +2609,15 @@ async function parseNotesCommand(
     return { kind: "help", text: NOTES_HELP };
   }
 
-  if (subcommand === "list" || subcommand === "prune") {
-    const command = createCliReferenceCommand(subcommand === "list" ? "notes-list" : "notes-prune");
-    let parsedOptions: { json?: boolean; olderThan?: string } = {};
+  if (subcommand === "list" || subcommand === "prune" || subcommand === "archive") {
+    const command = createCliReferenceCommand(
+      subcommand === "list"
+        ? "notes-list"
+        : subcommand === "prune"
+          ? "notes-prune"
+          : "notes-archive",
+    );
+    let parsedOptions: { json?: boolean; olderThan?: string; file?: string; commit?: string } = {};
     command.action((options: typeof parsedOptions) => {
       parsedOptions = options;
     });
@@ -2604,6 +2627,15 @@ async function parseNotesCommand(
     await parseStandaloneCommand(command, rest);
     const output = parsedOptions.json ? "json" : "text";
     if (subcommand === "list") return { kind: "notes", action: "list", output };
+    if (subcommand === "archive") {
+      return {
+        kind: "notes",
+        action: "archive",
+        ...(parsedOptions.file !== undefined ? { file: parsedOptions.file } : {}),
+        ...(parsedOptions.commit !== undefined ? { commit: parsedOptions.commit } : {}),
+        output,
+      };
+    }
     return {
       kind: "notes",
       action: "prune",
@@ -2659,7 +2691,7 @@ async function parseNotesCommand(
     return { kind: "notes", action: "clear", output, scope: { kind: "review", review } };
   }
 
-  throw new Error("Supported notes subcommands are list, clear, and prune.");
+  throw new Error("Supported notes subcommands are list, archive, clear, and prune.");
 }
 
 /** Whether one parsed command names a review whose saved notes can be cleared. */

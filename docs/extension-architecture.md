@@ -315,7 +315,14 @@ each session first removes, in the background, saved reviews whose subject is go
 worktree or files, or a commit of the opened repository that its VCS provider's history no longer
 reaches), never the review being opened. The commit question goes through the provider's
 `history` capability in `packages/hunk/src/app/savedNoteCommits.ts`, which `App` hands to the
-hook; the bundled store never runs a VCS itself.
+hook; the bundled store never runs a VCS itself. The same bundled extension registers the
+`hunk.notes.archiveStale` command (`default/core/staleNotes.ts`, under Agent → Archive stale
+notes…), enabled only while saving with the built-in store is active (via
+`ExtensionCommand.isEnabled` and an internal host archiver attached by `useNoteStoreSync`). After
+confirming the count, the host resolves each stale note's commit through the repository's VCS
+provider, writes the entries atomically into `<notes-dir>/archive/notes.json`, and the command
+removes them through `ctx.review.notes.remove`, replies before parents. `hunk notes archive` lists
+and filters the archive.
 
 `packages/hunk/src/ui/lib/extensionNavigation.ts` mints the guarded navigation behind both
 `ctx.navigation` and a pane's `actions`, so a jump from either surface is
