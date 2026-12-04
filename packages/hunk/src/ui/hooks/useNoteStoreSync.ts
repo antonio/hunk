@@ -23,6 +23,7 @@ import type { AppBootstrap, ReloadContext } from "../../core/bootstrap";
 import type { ReviewNoteRevision } from "../../core/review/noteRecords";
 import type { ReviewStore } from "../../core/review/store";
 import type {
+  ExtensionNoteStore,
   ExtensionReviewNoteStoreTarget,
   ExtensionStoredReviewNoteRecord,
 } from "../../extension-api/types";
@@ -31,6 +32,8 @@ import {
   attachBuiltInNoteArchiver,
   BUILT_IN_NOTE_STORE_ID,
   builtInNoteStoreDirectory,
+  filterArchivedNotesByCommits,
+  listArchivedNotesForRepo,
   removeGoneSavedReviews,
   type ArchivedReviewNote,
   type CommitCheck,
@@ -76,6 +79,20 @@ export type ArchivedNoteCommitResolver = (
   record: ExtensionStoredReviewNoteRecord,
 ) => Promise<ReviewNoteRevision | undefined>;
 
+/** Lists the commits covered by a commit or comparison review, for loading archived notes. */
+export type ReviewCoveredRevisionsReader = (
+  target: ExtensionReviewNoteStoreTarget,
+  context: ReloadContext,
+) => Promise<readonly ReviewNoteRevision[]>;
+
+/** Whether a review target names a commit or comparison that can surface archived notes. */
+function isCommitOrComparisonTarget(target: ExtensionReviewNoteStoreTarget) {
+  return (
+    (target.operation === "show" && target.review?.kind === "commit") ||
+    (target.operation === "vcs" && target.review?.kind === "comparison")
+  );
+}
+
 /** Sync the mounted review's notes with the active note store, if one is registered. */
 export function useNoteStoreSync({
   bootstrap,
@@ -84,6 +101,7 @@ export function useNoteStoreSync({
   openCommitCheck,
   readHeadRevision,
   createArchiveCommitResolver,
+  readReviewCommits,
 }: {
   bootstrap: Pick<AppBootstrap, "input" | "reloadContext" | "review">;
   extensions?: ExtensionLoadResult;
@@ -94,6 +112,8 @@ export function useNoteStoreSync({
   readHeadRevision?: (context: ReloadContext) => Promise<ReviewNoteRevision | undefined>;
   /** Builds a cached commit resolver for one stale-note archive batch. */
   createArchiveCommitResolver?: (context: ReloadContext) => ArchivedNoteCommitResolver;
+  /** Reads the commits covered by a single-commit or comparison review, to load archived notes. */
+  readReviewCommits?: ReviewCoveredRevisionsReader;
 }) {
   const target = useMemo(
     () => reviewNoteStoreTarget(bootstrap),
@@ -141,9 +161,42 @@ export function useNoteStoreSync({
 
     const storeLabel = noteStoreLabel(active);
     const builtInActive = isBuiltInNoteStore(active);
+    const storeForSync: ExtensionNoteStore =
+      builtInActive && readReviewCommits && target.repoRoot && isCommitOrComparisonTarget(target)
+        ? {
+            id: active.store.id,
+            save: (saveTarget, records) => active.store.save(saveTarget, records),
+            async load(loadTarget) {
+              const direct = await active.store.load(loadTarget);
+              try {
+                const repoEntries = await listArchivedNotesForRepo(
+                  builtInNoteStoreDirectory(process.env),
+                  loadTarget.repoRoot!,
+                );
+                if (repoEntries.length === 0) return direct;
+                const covered = await readReviewCommits(loadTarget, bootstrap.reloadContext);
+                const archivedRecords = filterArchivedNotesByCommits(repoEntries, covered).map(
+                  (entry) => entry.record,
+                );
+                if (archivedRecords.length === 0) return direct;
+                const seen = new Set(direct.map((record) => record.note.id));
+                return [
+                  ...direct,
+                  ...archivedRecords.filter((record) => !seen.has(record.note.id)),
+                ];
+              } catch (error) {
+                extensions.context.notify(
+                  `Hunk could not load archived notes: ${error instanceof Error ? error.message : String(error)}`,
+                  "warning",
+                );
+                return direct;
+              }
+            },
+          }
+        : active.store;
 
     const sync = createNoteStoreSync({
-      store: active.store,
+      store: storeForSync,
       storeLabel,
       target,
       reviewStore,
@@ -197,6 +250,7 @@ export function useNoteStoreSync({
     targetKey,
     readHeadRevision,
     createArchiveCommitResolver,
+    readReviewCommits,
     bootstrap.reloadContext,
   ]);
 }
