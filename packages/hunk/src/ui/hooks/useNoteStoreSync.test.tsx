@@ -12,6 +12,7 @@ import type { ExtensionNoteStore, ExtensionReviewNoteStoreTarget } from "../../e
 import { createExtensionNotificationHub } from "../../extensions/notifications";
 import { createEmptyExtensionLoadResult } from "../../extensions/types";
 import {
+  appendArchivedNotes,
   builtInNoteStoreDirectory,
   createFileNoteStore,
   getBuiltInNoteArchiver,
@@ -369,6 +370,125 @@ describe("useNoteStoreSync", () => {
       if (previousStateHome === undefined) delete process.env.XDG_STATE_HOME;
       else process.env.XDG_STATE_HOME = previousStateHome;
       rmSync(stateHome, { recursive: true, force: true });
+    }
+  });
+
+  // Source: archive design D3 (task note, 2026-11-30) — opening a commit or comparison review
+  // with Hunk's built-in store merges archived notes whose commit is covered by the review,
+  // skips VCS lookup when the archive has nothing for the repo, and lets direct saved notes
+  // override archived notes with the same id.
+  test("loads matching archived notes on commit reviews and skips VCS lookup when archive is empty", async () => {
+    const stateHome = mkdtempSync(join(tmpdir(), "hunk-archive-load-"));
+    const previousStateHome = process.env.XDG_STATE_HOME;
+    process.env.XDG_STATE_HOME = stateHome;
+    const directory = builtInNoteStoreDirectory(process.env);
+    const builtIn = createFileNoteStore(directory);
+    const builtInEntry = { extensionId: "hunk", origin: "bundled" as const, store: builtIn };
+    const repo = mkdtempSync(join(tmpdir(), "hunk-archive-load-repo-"));
+    const showBootstrap: Pick<AppBootstrap, "input" | "reloadContext" | "review"> = {
+      input: { kind: "show", ref: "sha-1", options: { saveNotes: true } } as CliInput,
+      reloadContext: { cwd: repo, repoRoot: repo },
+      review: { kind: "commit", provider: "Git", title: "sha-1", revision: "sha-1" },
+    };
+
+    try {
+      // 1. Empty archive: readReviewCommits is never called.
+      let commitCalls = 0;
+      const emptyExt = createEmptyExtensionLoadResult(repo);
+      emptyExt.registry.noteStores.push(builtInEntry);
+      const emptyStore = createReviewStore(createTestReviewDocument(["alpha"]));
+      function EmptyHarness() {
+        useNoteStoreSync({
+          bootstrap: showBootstrap,
+          extensions: emptyExt,
+          reviewStore: emptyStore,
+          readReviewCommits: async () => {
+            commitCalls += 1;
+            return [{ revisionId: "sha-1" }];
+          },
+        });
+        return <text>sync</text>;
+      }
+      const emptyRender = await testRender(<EmptyHarness />, { width: 10, height: 1 });
+      await act(async () => {
+        await emptyRender.renderOnce();
+        await getBuiltInNoteArchiver(builtIn)!.prepareArchive([]);
+      });
+      expect(commitCalls).toBe(0);
+      await act(async () => emptyRender.renderer.destroy());
+
+      // 2. Archive has one matching note and one note on another commit; direct saved note overrides
+      // an archived note with the same id.
+      await appendArchivedNotes(directory, [
+        {
+          record: {
+            note: {
+              id: "user:arch-1",
+              source: "user",
+              fileKey: "alpha",
+              anchor: { intersectingHunkIndices: [0], newRange: [1, 1] },
+              summary: "Archived explanation",
+              editable: true,
+            },
+            filePath: "alpha.ts",
+            contentIdentity: "content:alpha",
+            anchorText: { new: ["a0"] },
+          },
+          archivedAt: "2026-11-30T10:00:00.000Z",
+          sourceTarget: { key: "wt", operation: "vcs", spec: ["unstaged", ""], repoRoot: repo },
+          commit: { revisionId: "sha-1" },
+        },
+        {
+          record: {
+            note: {
+              id: "user:other-commit",
+              source: "user",
+              fileKey: "alpha",
+              anchor: { intersectingHunkIndices: [0], newRange: [1, 1] },
+              summary: "Different commit",
+              editable: true,
+            },
+            filePath: "alpha.ts",
+            contentIdentity: "content:alpha",
+            anchorText: { new: ["a0"] },
+          },
+          archivedAt: "2026-11-30T10:00:00.000Z",
+          sourceTarget: { key: "wt", operation: "vcs", spec: ["unstaged", ""], repoRoot: repo },
+          commit: { revisionId: "sha-other" },
+        },
+      ]);
+
+      const loadedExt = createEmptyExtensionLoadResult(repo);
+      loadedExt.registry.noteStores.push(builtInEntry);
+      const loadedStore = createReviewStore(createTestReviewDocument(["alpha"]));
+      function LoadedHarness() {
+        useNoteStoreSync({
+          bootstrap: showBootstrap,
+          extensions: loadedExt,
+          reviewStore: loadedStore,
+          readReviewCommits: async () => {
+            commitCalls += 1;
+            return [{ revisionId: "sha-1" }];
+          },
+        });
+        return <text>sync</text>;
+      }
+      const loadedRender = await testRender(<LoadedHarness />, { width: 10, height: 1 });
+      await act(async () => {
+        await loadedRender.renderOnce();
+        await getBuiltInNoteArchiver(builtIn)!.prepareArchive([]);
+      });
+      expect(commitCalls).toBe(1);
+      expect(loadedStore.getSnapshot().userNotes.map(({ note }) => note.id)).toEqual([
+        "user:arch-1",
+      ]);
+      expect(loadedStore.getSnapshot().userNotes[0]?.resolution).toBe("active");
+      await act(async () => loadedRender.renderer.destroy());
+    } finally {
+      if (previousStateHome === undefined) delete process.env.XDG_STATE_HOME;
+      else process.env.XDG_STATE_HOME = previousStateHome;
+      rmSync(stateHome, { recursive: true, force: true });
+      rmSync(repo, { recursive: true, force: true });
     }
   });
 });

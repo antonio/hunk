@@ -321,8 +321,11 @@ notes…), enabled only while saving with the built-in store is active (via
 `ExtensionCommand.isEnabled` and an internal host archiver attached by `useNoteStoreSync`). After
 confirming the count, the host resolves each stale note's commit through the repository's VCS
 provider, writes the entries atomically into `<notes-dir>/archive/notes.json`, and the command
-removes them through `ctx.review.notes.remove`, replies before parents. `hunk notes archive` lists
-and filters the archive.
+removes them through `ctx.review.notes.remove`, replies before parents. `hunk notes archive` lists and filters the archive. When opening a single-commit (`show`) or
+comparison (`base..head`) review with the built-in store active, `useNoteStoreSync` wraps
+`load` to check whether the archive has entries for that repository and, when it does, reads the
+review's covered commits through `readReviewCoveredRevisions` in `app/savedNoteCommits.ts` and
+merges matching archived notes (by `revisionId` or `logicalId`) before restore placement.
 
 `packages/hunk/src/ui/lib/extensionNavigation.ts` mints the guarded navigation behind both
 `ctx.navigation` and a pane's `actions`, so a jump from either surface is
