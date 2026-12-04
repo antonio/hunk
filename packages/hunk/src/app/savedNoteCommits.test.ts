@@ -25,6 +25,7 @@ import {
   createVcsCommitCheck,
   openSessionCommitCheck,
   patchMatchesNoteLines,
+  readReviewCoveredRevisions,
   readSessionHeadRevision,
 } from "./savedNoteCommits";
 import { getBundledVcsCatalog } from "./vcsCatalog";
@@ -494,4 +495,141 @@ describe("archived note commit attribution through the VCS provider", () => {
       ),
     ).toEqual(beforeNewRev);
   });
+});
+
+describe("review covered revisions through the VCS provider", () => {
+  // Expected values come from Antonio's archive design (task note, 2026-11-24 and D3,
+  // 2026-11-30): a single-commit review covers that commit (with logicalId when present), a
+  // comparison covers every commit in (base, head] excluding base and its ancestors, and a
+  // working-tree or patch review covers none.
+
+  // Passes when Git `show` returns its commit, `base..head` returns every commit strictly after
+  // base up to head (both linear and diverged branches), and working-tree returns empty.
+  test("lists covered commits for Git show and comparison reviews", async () => {
+    const repo = trackTestRepository(createTestGitRepository());
+    repo.write("a.txt", "base\n");
+    repo.run("add", "a.txt");
+    repo.run("commit", "-qm", "base");
+    const baseSha = repo.run("rev-parse", "HEAD");
+
+    repo.run("switch", "-qc", "side");
+    repo.write("side.txt", "side\n");
+    repo.run("add", "side.txt");
+    repo.run("commit", "-qm", "side");
+    const sideSha = repo.run("rev-parse", "HEAD");
+
+    repo.run("switch", "-q", "main");
+    repo.write("a.txt", "base\none\n");
+    repo.run("commit", "-qam", "one");
+    const oneSha = repo.run("rev-parse", "HEAD");
+    repo.write("a.txt", "base\none\ntwo\n");
+    repo.run("commit", "-qam", "two");
+    const twoSha = repo.run("rev-parse", "HEAD");
+
+    const context = { repoRoot: repo.root, vcsCatalog: getBundledVcsCatalog() };
+
+    const showTarget: ExtensionReviewNoteStoreTarget = {
+      key: "s1",
+      operation: "show",
+      spec: [oneSha],
+      repoRoot: repo.root,
+      review: { kind: "commit", provider: "Git", title: "one", revision: oneSha },
+    };
+    expect(await readReviewCoveredRevisions(showTarget, context)).toEqual([{ revisionId: oneSha }]);
+
+    const linearRange: ExtensionReviewNoteStoreTarget = {
+      key: "r1",
+      operation: "vcs",
+      spec: ["unstaged", `${baseSha}..${twoSha}`],
+      repoRoot: repo.root,
+      review: {
+        kind: "comparison",
+        provider: "Git",
+        title: "2 commits",
+        base: baseSha,
+        head: twoSha,
+      },
+    };
+    expect(
+      (await readReviewCoveredRevisions(linearRange, context)).map((c) => c.revisionId).sort(),
+    ).toEqual([oneSha, twoSha].sort());
+
+    // Diverged comparison side..two excludes baseSha and sideSha, returning only oneSha and twoSha.
+    const divergedRange: ExtensionReviewNoteStoreTarget = {
+      key: "r2",
+      operation: "vcs",
+      spec: ["unstaged", `${sideSha}..${twoSha}`],
+      repoRoot: repo.root,
+      review: {
+        kind: "comparison",
+        provider: "Git",
+        title: "diverged",
+        base: sideSha,
+        head: twoSha,
+      },
+    };
+    expect(
+      (await readReviewCoveredRevisions(divergedRange, context)).map((c) => c.revisionId).sort(),
+    ).toEqual([oneSha, twoSha].sort());
+
+    const worktree: ExtensionReviewNoteStoreTarget = {
+      key: "w1",
+      operation: "vcs",
+      spec: ["unstaged", ""],
+      repoRoot: repo.root,
+    };
+    expect(await readReviewCoveredRevisions(worktree, context)).toEqual([]);
+  });
+
+  // Passes when Jujutsu `show` and comparison reviews return each covered commit with both
+  // revisionId and logicalId (change id).
+  jjTest(
+    "lists covered commits with logicalId for Jujutsu show and comparison reviews",
+    async () => {
+      const repo = trackTestRepository(createTestJjRepository());
+      repo.write("a.txt", "base\n");
+      repo.run("commit", "-m", "base");
+      const baseSha = repo.run("log", "--no-graph", "-r", "@-", "-T", "commit_id");
+
+      repo.write("a.txt", "base\none\n");
+      repo.run("commit", "-m", "one");
+      const oneSha = repo.run("log", "--no-graph", "-r", "@-", "-T", "commit_id");
+      const oneChange = repo.run("log", "--no-graph", "-r", "@-", "-T", "change_id");
+
+      repo.write("a.txt", "base\none\ntwo\n");
+      repo.run("commit", "-m", "two");
+      const twoSha = repo.run("log", "--no-graph", "-r", "@-", "-T", "commit_id");
+      const twoChange = repo.run("log", "--no-graph", "-r", "@-", "-T", "change_id");
+
+      const context = { repoRoot: repo.root, vcsCatalog: getBundledVcsCatalog() };
+      const showTarget: ExtensionReviewNoteStoreTarget = {
+        key: "js1",
+        operation: "show",
+        spec: [oneSha],
+        repoRoot: repo.root,
+        review: { kind: "commit", provider: "Jujutsu", title: "one", revision: oneSha },
+      };
+      expect(await readReviewCoveredRevisions(showTarget, context)).toEqual([
+        { revisionId: oneSha, logicalId: oneChange },
+      ]);
+
+      const rangeTarget: ExtensionReviewNoteStoreTarget = {
+        key: "jr1",
+        operation: "vcs",
+        spec: ["unstaged", `${baseSha}..${twoSha}`],
+        repoRoot: repo.root,
+        review: {
+          kind: "comparison",
+          provider: "Jujutsu",
+          title: "2 commits",
+          base: baseSha,
+          head: twoSha,
+        },
+      };
+      expect(await readReviewCoveredRevisions(rangeTarget, context)).toEqual([
+        { revisionId: twoSha, logicalId: twoChange },
+        { revisionId: oneSha, logicalId: oneChange },
+      ]);
+    },
+  );
 });

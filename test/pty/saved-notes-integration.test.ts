@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { createPtyHarness } from "./harness";
+import { createTestJjRepository, hasTestJj } from "../helpers/vcs-repositories";
 import {
   builtInNoteStoreDirectory,
   listArchivedNotes,
@@ -289,8 +290,103 @@ describe("saved notes (PTY)", () => {
       expect(archived).toHaveLength(1);
       expect(archived[0]?.record.note.summary).toBe("Explain why alpha changed.");
       expect(archived[0]?.commit).toEqual({ revisionId: committedSha });
+
+      // 3. Open `hunk show <committedSha> --save-notes`: the archived note appears on its commit.
+      session.close();
+      const showSession = await harness.launchHunk({
+        args: ["show", committedSha, "--mode", "unified", "--save-notes"],
+        cwd: fixture.dir,
+        cols: 140,
+        rows: 30,
+        env: { XDG_CONFIG_HOME: configHome, XDG_STATE_HOME: stateHome },
+      });
+      try {
+        await showSession.waitForText(/Explain why alpha changed\./, { timeout: 20_000 });
+      } finally {
+        showSession.close();
+      }
     } finally {
       session.close();
     }
   });
+
+  // jj is an external CLI: CI installs it, so this runs there; a machine without it skips it.
+  // Passes when a note saved on a Jujutsu working copy, committed with `jj commit`, marked stale
+  // after an edit, and archived reappears when opening `hunk show <committedSha> --save-notes`.
+  (hasTestJj ? test : test.skip)(
+    "archives a Jujutsu note across jj commit and shows it again on hunk show",
+    async () => {
+      const configHome = harness.createIsolatedConfigHome();
+      const stateHome = harness.createIsolatedConfigHome();
+      const jj = createTestJjRepository();
+      jj.write("alpha.ts", "export const alpha = 1;\n");
+      jj.run("commit", "-m", "initial");
+      jj.write("alpha.ts", "export const alpha = 2;\n");
+
+      const diffSession = await harness.launchHunk({
+        args: ["diff", "--mode", "unified", "--save-notes"],
+        cwd: jj.root,
+        cols: 140,
+        rows: 30,
+        env: { XDG_CONFIG_HOME: configHome, XDG_STATE_HOME: stateHome },
+      });
+      try {
+        await diffSession.waitForText(/alpha\.ts/, { timeout: 20_000 });
+        await harness.ensureKeyboardIsLive(diffSession);
+        await harness.pressAndWaitForText(diffSession, "c", /Draft note/, { timeout: 5_000 });
+        await diffSession.type("Jujutsu commit rationale.");
+        await harness.pressAndWaitForText(diffSession, ["ctrl", "s"], /Your note/, {
+          timeout: 5_000,
+        });
+        await waitForSavedNotes(stateHome);
+
+        jj.run("commit", "-m", "set alpha to 2");
+        const committedSha = jj.run("log", "--no-graph", "-r", "@-", "-T", "commit_id");
+        const committedChange = jj.run("log", "--no-graph", "-r", "@-", "-T", "change_id");
+        jj.write("alpha.ts", "export const alpha = 3;\n");
+
+        await diffSession.press("r");
+        await diffSession.waitForText(/alpha = 3/, { timeout: 10_000 });
+
+        await harness.clickAndWaitForText(diffSession, /Agent/, /Archive stale notes/, {
+          timeout: 5_000,
+        });
+        await harness.clickAndWaitForText(
+          diffSession,
+          /Archive stale notes/,
+          /Archive 1 stale note\?/,
+          { timeout: 5_000 },
+        );
+        await harness.pressAndWaitForText(diffSession, "return", /Archived 1 stale note\./, {
+          timeout: 10_000,
+        });
+
+        const archived = await listArchivedNotes(
+          builtInNoteStoreDirectory({ XDG_STATE_HOME: stateHome }),
+        );
+        expect(archived).toHaveLength(1);
+        expect(archived[0]?.commit).toEqual({
+          revisionId: committedSha,
+          logicalId: committedChange,
+        });
+
+        diffSession.close();
+        const showSession = await harness.launchHunk({
+          args: ["show", committedSha, "--mode", "unified", "--save-notes"],
+          cwd: jj.root,
+          cols: 140,
+          rows: 30,
+          env: { XDG_CONFIG_HOME: configHome, XDG_STATE_HOME: stateHome },
+        });
+        try {
+          await showSession.waitForText(/Jujutsu commit rationale\./, { timeout: 20_000 });
+        } finally {
+          showSession.close();
+        }
+      } finally {
+        diffSession.close();
+        rmSync(dirname(jj.root), { recursive: true, force: true });
+      }
+    },
+  );
 });
