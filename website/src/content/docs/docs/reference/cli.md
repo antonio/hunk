@@ -513,6 +513,26 @@ With `--older-than`, forgets reviews whose notes have not changed for longer tha
 | `--older-than <age>` | remove reviews unchanged for longer than this |
 | `--json`             | emit structured JSON                          |
 
+## `hunk notes archive`
+
+list stale notes archived from reviews
+
+### Usage
+
+```bash
+hunk notes archive [--file <path>] [--commit <rev>] [--json]
+```
+
+Lists stale notes moved out of reviews by **Agent → Archive stale notes…**, newest first. Filter by file path or by commit hash / Jujutsu change id prefix.
+
+### Command-specific options
+
+| Option           | Description                                                            |
+| ---------------- | ---------------------------------------------------------------------- |
+| `--file <path>`  | show only archived notes written on this file                          |
+| `--commit <rev>` | show only archived notes attributed to this commit or change id prefix |
+| `--json`         | emit structured JSON                                                   |
+
 ## `hunk extension install`
 
 install a shared extension from Git or npm

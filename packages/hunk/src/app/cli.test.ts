@@ -2127,6 +2127,36 @@ describe("hunk notes", () => {
       "takes a review command",
     );
   });
+
+  // Source: archive design (task note, 2026-11-24) — `hunk notes archive` lists archived stale
+  // notes and filters by --file and --commit, in text or --json form. Passes when all options
+  // parse into the archive input shape.
+  test("parses archive with file, commit, and json filters", async () => {
+    expect(await parseCli(["bun", "hunk", "notes", "archive"])).toEqual({
+      kind: "notes",
+      action: "archive",
+      output: "text",
+    });
+    expect(
+      await parseCli([
+        "bun",
+        "hunk",
+        "notes",
+        "archive",
+        "--file",
+        "src/alpha.ts",
+        "--commit",
+        "abc1234",
+        "--json",
+      ]),
+    ).toEqual({
+      kind: "notes",
+      action: "archive",
+      file: "src/alpha.ts",
+      commit: "abc1234",
+      output: "json",
+    });
+  });
 });
 
 describe("parseCli argument validation", () => {

@@ -1796,6 +1796,11 @@ export interface ExtensionCommand {
    * unbind the command by its `<extensionId>.<id>` name.
    */
   key?: string | readonly string[];
+  /**
+   * Whether the command can run right now. When it returns `false` (or throws), menus omit
+   * the command and its keybindings do not dispatch. Omit for commands that are always enabled.
+   */
+  isEnabled?: () => boolean;
 }
 
 /** Options for invoking one public Hunk command from an extension command. */
@@ -2218,6 +2223,17 @@ export interface ExtensionReviewNoteStoreTarget {
 export type ExtensionStoredReviewNote = Omit<ExtensionReviewSnapshotNote, "resolution">;
 
 /**
+ * Repository revision at which a note was first saved, or the commit an archived note belongs to.
+ *
+ * `logicalId` carries a provider's rewrite-stable identity when available, such as a Jujutsu
+ * change id, so commit matching still finds the change after it is rewritten.
+ */
+export interface ExtensionReviewNoteRevision {
+  readonly revisionId: string;
+  readonly logicalId?: string;
+}
+
+/**
  * One note as a note store keeps it, with what Hunk needs to place it again next launch.
  *
  * Store records as given and return them unchanged: Hunk matches the note to its file by
@@ -2232,6 +2248,8 @@ export interface ExtensionStoredReviewNoteRecord {
     readonly old?: readonly string[];
     readonly new?: readonly string[];
   };
+  /** Repository revision when the note was first saved, used when archiving stale notes. */
+  readonly recordedRevision?: ExtensionReviewNoteRevision;
 }
 
 /**

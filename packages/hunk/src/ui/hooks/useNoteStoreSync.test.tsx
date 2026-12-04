@@ -14,6 +14,8 @@ import { createEmptyExtensionLoadResult } from "../../extensions/types";
 import {
   builtInNoteStoreDirectory,
   createFileNoteStore,
+  getBuiltInNoteArchiver,
+  listArchivedNotes,
   savedReviewNotesPath,
 } from "../../extensions/default/core/notes";
 import { useNoteStoreSync } from "./useNoteStoreSync";
@@ -52,6 +54,10 @@ async function renderTestSync(
   extensions: ReturnType<typeof createEmptyExtensionLoadResult>,
   initial: { staged: boolean; saveNotes: boolean },
   openCommitCheck?: Parameters<typeof useNoteStoreSync>[0]["openCommitCheck"],
+  extra: Pick<
+    Parameters<typeof useNoteStoreSync>[0],
+    "readHeadRevision" | "createArchiveCommitResolver"
+  > = {},
 ) {
   const reviewStore = createReviewStore(createTestReviewDocument(["alpha"]));
   let setLaunch!: (launch: { staged: boolean; saveNotes: boolean }) => void;
@@ -64,6 +70,7 @@ async function renderTestSync(
       extensions,
       reviewStore,
       ...(openCommitCheck ? { openCommitCheck } : {}),
+      ...extra,
     });
     return <text>sync</text>;
   }
@@ -77,6 +84,7 @@ async function renderTestSync(
   await settle();
   return {
     setup,
+    reviewStore,
     update: async (launch: { staged: boolean; saveNotes: boolean }) => {
       await act(async () => setLaunch(launch));
       await settle();
@@ -274,6 +282,89 @@ describe("useNoteStoreSync", () => {
       expect(asked).toEqual(["abc123"]);
       expect(closed).toBe(true);
       await act(async () => run.setup.renderer.destroy());
+    } finally {
+      if (previousStateHome === undefined) delete process.env.XDG_STATE_HOME;
+      else process.env.XDG_STATE_HOME = previousStateHome;
+      rmSync(stateHome, { recursive: true, force: true });
+    }
+  });
+
+  // Source: archive decisions D1 and D1b (task note, 2026-11-30) — the host attaches the built-in
+  // archiver only while saving is on with Hunk's built-in store, detaches it on unmount, passes
+  // head revision reading into sync, and writes prepared entries to the archive file.
+  test("attaches the built-in archiver only when saving with Hunk's store and writes archived entries", async () => {
+    const stateHome = mkdtempSync(join(tmpdir(), "hunk-archive-hook-"));
+    const previousStateHome = process.env.XDG_STATE_HOME;
+    process.env.XDG_STATE_HOME = stateHome;
+    const directory = builtInNoteStoreDirectory(process.env);
+    const builtIn = createFileNoteStore(directory);
+    const builtInEntry = { extensionId: "hunk", origin: "bundled" as const, store: builtIn };
+
+    try {
+      // Saving off: no archiver attached.
+      const off = createEmptyExtensionLoadResult("/repo");
+      off.registry.noteStores.push(builtInEntry);
+      const offRun = await renderTestSync(off, { staged: false, saveNotes: false });
+      expect(getBuiltInNoteArchiver(builtIn)).toBeUndefined();
+      await act(async () => offRun.setup.renderer.destroy());
+
+      // User store active: built-in store gets no archiver.
+      const user = createEmptyExtensionLoadResult("/repo");
+      user.registry.noteStores.push(builtInEntry, {
+        extensionId: "mine",
+        origin: "global",
+        store: createTestRecordingStore("user-store").store,
+      });
+      const userRun = await renderTestSync(user, { staged: false, saveNotes: true });
+      expect(getBuiltInNoteArchiver(builtIn)).toBeUndefined();
+      await act(async () => userRun.setup.renderer.destroy());
+
+      // Saving on with built-in store: archiver attached, records head revision, commits archive.
+      const on = createEmptyExtensionLoadResult("/repo");
+      on.registry.noteStores.push(builtInEntry);
+      const onRun = await renderTestSync(on, { staged: false, saveNotes: true }, undefined, {
+        readHeadRevision: async () => ({ revisionId: "head-1", logicalId: "change-1" }),
+        createArchiveCommitResolver: () => async (_target, record) => ({
+          revisionId: "commit-2",
+          ...(record.recordedRevision?.logicalId
+            ? { logicalId: record.recordedRevision.logicalId }
+            : {}),
+        }),
+      });
+      const archiver = getBuiltInNoteArchiver(builtIn);
+      expect(archiver).toBeDefined();
+
+      // Wait until initial store load settles before writing the note.
+      await archiver!.prepareArchive([]);
+      onRun.reviewStore.dispatch({
+        type: "notes/add-user",
+        note: {
+          note: {
+            id: "user:stale-1",
+            source: "user",
+            fileKey: "alpha",
+            anchor: { intersectingHunkIndices: [0] },
+            summary: "Remember why",
+            editable: true,
+          },
+          resolution: "stale",
+        },
+      });
+      const prepared = await archiver!.prepareArchive(["user:stale-1"]);
+      expect(prepared).toHaveLength(1);
+      expect(prepared[0]?.record.recordedRevision).toEqual({
+        revisionId: "head-1",
+        logicalId: "change-1",
+      });
+      expect(prepared[0]?.commit).toEqual({ revisionId: "commit-2", logicalId: "change-1" });
+      await archiver!.commitArchive(prepared);
+
+      const archived = await listArchivedNotes(directory);
+      expect(archived.map((entry) => entry.record.note.id)).toEqual(["user:stale-1"]);
+      expect(archived[0]?.commit).toEqual({ revisionId: "commit-2", logicalId: "change-1" });
+
+      await act(async () => onRun.setup.renderer.destroy());
+      expect(getBuiltInNoteArchiver(builtIn)).toBeUndefined();
     } finally {
       if (previousStateHome === undefined) delete process.env.XDG_STATE_HOME;
       else process.env.XDG_STATE_HOME = previousStateHome;

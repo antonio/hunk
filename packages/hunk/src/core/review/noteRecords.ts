@@ -17,6 +17,12 @@ import { selectReviewFileByKey, selectStoredReviewNotes } from "./selectors";
 import type { ReviewState, ReviewStoredNote } from "./state";
 import type { ReviewNote } from "./types";
 
+/** Repository revision recorded with a note, plus its rewrite-stable logical id when present. */
+export interface ReviewNoteRevision {
+  readonly revisionId: string;
+  readonly logicalId?: string;
+}
+
 /** One note as a store keeps it between launches. */
 export interface ReviewNoteRecord {
   note: ReviewNote;
@@ -26,6 +32,8 @@ export interface ReviewNoteRecord {
   contentIdentity: string;
   /** Text of the anchored lines when the note was first saved, per side. */
   anchorText?: { old?: readonly string[]; new?: readonly string[] };
+  /** Repository revision when the note was first saved, for later commit attribution. */
+  recordedRevision?: ReviewNoteRevision;
 }
 
 /**

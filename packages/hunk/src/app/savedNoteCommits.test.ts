@@ -10,7 +10,10 @@ import {
 } from "../../../../test/helpers/vcs-repositories";
 import { createVcsCatalog } from "../core/vcs";
 import type { VcsAdapter } from "../core/vcs/types";
-import type { ExtensionReviewNoteStoreTarget } from "../extension-api/types";
+import type {
+  ExtensionReviewNoteStoreTarget,
+  ExtensionStoredReviewNoteRecord,
+} from "../extension-api/types";
 import {
   createFileNoteStore,
   listSavedReviews,
@@ -18,8 +21,11 @@ import {
 } from "../extensions/default/core/notes";
 import {
   COMMIT_SCAN_LIMIT,
+  createArchivedNoteCommitResolver,
   createVcsCommitCheck,
   openSessionCommitCheck,
+  patchMatchesNoteLines,
+  readSessionHeadRevision,
 } from "./savedNoteCommits";
 import { getBundledVcsCatalog } from "./vcsCatalog";
 
@@ -254,5 +260,238 @@ describe("saved commit reviews checked through the VCS provider", () => {
     await check!.close();
     expect(await savedTestKeys(directory)).toEqual(["o1"]);
     expect(openSessionCommitCheck({ vcsCatalog: getBundledVcsCatalog() })).toBeUndefined();
+  });
+});
+
+describe("archived note commit attribution through the VCS provider", () => {
+  // Expected values come from Antonio's archive design (task note, 2026-11-24 and D2,
+  // 2026-11-30): commit and comparison reviews attribute to their resolved commit/head; working-tree
+  // notes attribute to the oldest commit from the recorded revision (inclusive) up to current head
+  // that adds the note's anchored line text; jj notes match across rewrites via logicalId;
+  // uncommitted lines that never reached a commit get no commit attribution.
+
+  function createRecord(
+    filePath: string,
+    anchorText: ExtensionStoredReviewNoteRecord["anchorText"],
+    recordedRevision?: ExtensionStoredReviewNoteRecord["recordedRevision"],
+  ): ExtensionStoredReviewNoteRecord {
+    return {
+      note: {
+        id: "user:1",
+        source: "user",
+        fileKey: "file:a",
+        anchor: { intersectingHunkIndices: [0] },
+        summary: "stale note",
+        editable: true,
+      },
+      filePath,
+      contentIdentity: "content:a",
+      ...(anchorText ? { anchorText } : {}),
+      ...(recordedRevision ? { recordedRevision } : {}),
+    };
+  }
+
+  // Passes when patchMatchesNoteLines matches added single/multi-line ranges and deleted lines
+  // (when new-side text is absent) while ignoring unchanged context lines and other files.
+  test("matches anchored line text against added or deleted lines in a patch", () => {
+    const patch = [
+      "diff --git a/src/a.ts b/src/a.ts",
+      "index 1111111..2222222 100644",
+      "--- a/src/a.ts",
+      "+++ b/src/a.ts",
+      "@@ -1,3 +1,4 @@",
+      " const contextLine = 0;",
+      "-const removedLine = 1;",
+      "+const addedOne = 1;",
+      "+const addedTwo = 2;",
+      " const tail = 3;",
+      "",
+    ].join("\n");
+
+    expect(patchMatchesNoteLines(patch, "src/a.ts", { new: ["const addedOne = 1;"] })).toBe(true);
+    expect(
+      patchMatchesNoteLines(patch, "src/a.ts", {
+        new: ["const addedOne = 1;", "const addedTwo = 2;"],
+      }),
+    ).toBe(true);
+    expect(patchMatchesNoteLines(patch, "src/a.ts", { new: ["const contextLine = 0;"] })).toBe(
+      false,
+    );
+    expect(patchMatchesNoteLines(patch, "src/other.ts", { new: ["const addedOne = 1;"] })).toBe(
+      false,
+    );
+    expect(patchMatchesNoteLines(patch, "src/a.ts", { old: ["const removedLine = 1;"] })).toBe(
+      true,
+    );
+    expect(patchMatchesNoteLines(patch, "src/a.ts", { old: ["const contextLine = 0;"] })).toBe(
+      false,
+    );
+  });
+
+  // Passes when readSessionHeadRevision returns HEAD in Git and @ with both revisionId and
+  // logicalId (change id) in Jujutsu, and undefined outside a repository.
+  test("reads current head revision in Git and returns undefined without a repo", async () => {
+    const repo = createTestGitTopic();
+    const headSha = repo.run("rev-parse", "HEAD");
+    const catalog = getBundledVcsCatalog();
+
+    expect(await readSessionHeadRevision({ repoRoot: repo.root, vcsCatalog: catalog })).toEqual({
+      revisionId: headSha,
+    });
+    expect(await readSessionHeadRevision({ vcsCatalog: catalog })).toBeUndefined();
+  });
+
+  // Passes when readSessionHeadRevision returns both revisionId and logicalId for a jj working copy.
+  jjTest("reads current head revision with logicalId in Jujutsu", async () => {
+    const repo = trackTestRepository(createTestJjRepository());
+    repo.write("a.txt", "one\n");
+    const commitId = repo.run("log", "--no-graph", "-r", "@", "-T", "commit_id");
+    const changeId = repo.run("log", "--no-graph", "-r", "@", "-T", "change_id");
+    const catalog = getBundledVcsCatalog();
+
+    expect(await readSessionHeadRevision({ repoRoot: repo.root, vcsCatalog: catalog })).toEqual({
+      revisionId: commitId,
+      logicalId: changeId,
+    });
+  });
+
+  // Passes when commit and comparison reviews attribute directly to their resolved commit/head,
+  // a Git working-tree note finds the commit that introduced its line (including the recorded
+  // HEAD itself per D2), and a line that never reached a commit gets no commit attribution.
+  test("resolves archived note commits in Git across show, comparison, and working tree", async () => {
+    const repo = trackTestRepository(createTestGitRepository());
+    repo.write("a.txt", "base\n");
+    repo.run("add", "a.txt");
+    repo.run("commit", "-qm", "base");
+    const baseSha = repo.run("rev-parse", "HEAD");
+
+    // Recorded when HEAD was baseSha: user commits featureSha, then later edits the line in worktree.
+    repo.write("a.txt", "base\nfeature line\n");
+    repo.run("commit", "-qam", "feature");
+    const featureSha = repo.run("rev-parse", "HEAD");
+    repo.write("a.txt", "base\nchanged again\n");
+
+    const catalog = getBundledVcsCatalog();
+    const resolve = createArchivedNoteCommitResolver({ repoRoot: repo.root, vcsCatalog: catalog });
+
+    // Single-commit and comparison reviews attribute directly to their resolved revision/head.
+    const showTarget: ExtensionReviewNoteStoreTarget = {
+      key: "s1",
+      operation: "show",
+      spec: [featureSha],
+      repoRoot: repo.root,
+      review: { kind: "commit", provider: "Git", title: "feature", revision: featureSha },
+    };
+    expect(await resolve(showTarget, createRecord("a.txt", { new: ["feature line"] }))).toEqual({
+      revisionId: featureSha,
+    });
+
+    const compareTarget: ExtensionReviewNoteStoreTarget = {
+      key: "c1",
+      operation: "vcs",
+      spec: ["unstaged", `${baseSha}..${featureSha}`],
+      repoRoot: repo.root,
+      review: {
+        kind: "comparison",
+        provider: "Git",
+        title: "range",
+        base: baseSha,
+        head: featureSha,
+      },
+    };
+    expect(await resolve(compareTarget, createRecord("a.txt", { new: ["feature line"] }))).toEqual({
+      revisionId: featureSha,
+    });
+
+    const worktreeTarget: ExtensionReviewNoteStoreTarget = {
+      key: "w1",
+      operation: "vcs",
+      spec: ["unstaged", ""],
+      repoRoot: repo.root,
+    };
+    // Working-tree note recorded at baseSha, committed in featureSha: finds featureSha.
+    expect(
+      await resolve(
+        worktreeTarget,
+        createRecord("a.txt", { new: ["feature line"] }, { revisionId: baseSha }),
+      ),
+    ).toEqual({ revisionId: featureSha });
+
+    // Working-tree note on a line added by the recorded revision itself (D2 option 1): finds baseSha.
+    expect(
+      await resolve(
+        worktreeTarget,
+        createRecord("a.txt", { new: ["base"] }, { revisionId: baseSha }),
+      ),
+    ).toEqual({ revisionId: baseSha });
+
+    // Working-tree note on a line that never reached any commit: returns undefined.
+    expect(
+      await resolve(
+        worktreeTarget,
+        createRecord("a.txt", { new: ["never committed"] }, { revisionId: baseSha }),
+      ),
+    ).toBeUndefined();
+
+    // Patch-file review has no repository commit.
+    const patchTarget: ExtensionReviewNoteStoreTarget = {
+      key: "p1",
+      operation: "patch",
+      spec: ["/tmp/example.patch"],
+    };
+    expect(await resolve(patchTarget, createRecord("a.txt", { new: ["base"] }))).toBeUndefined();
+  });
+
+  // Passes when a Jujutsu working-tree note finds its commit after `jj commit` (via logicalId
+  // across the commit rewrite) and after `jj new` (D2 option 1 includes the recorded revision).
+  jjTest("resolves archived note commits in Jujutsu after jj commit and jj new", async () => {
+    const repo = trackTestRepository(createTestJjRepository());
+    repo.write("a.txt", "initial\n");
+    repo.run("commit", "-m", "initial");
+
+    // Case 1: write note on working copy @, then `jj commit`.
+    repo.write("a.txt", "initial\ncommitted via jj\n");
+    const beforeCommitRev = await readSessionHeadRevision({
+      repoRoot: repo.root,
+      vcsCatalog: getBundledVcsCatalog(),
+    });
+    expect(beforeCommitRev?.logicalId).toBeDefined();
+    repo.run("commit", "-m", "add feature");
+    const committedSha = repo.run("log", "--no-graph", "-r", "@-", "-T", "commit_id");
+    const committedChange = repo.run("log", "--no-graph", "-r", "@-", "-T", "change_id");
+
+    // Case 2: snapshot @ (as `hunk diff` does), record head, then `jj new` (no rewrite of @-).
+    repo.write("a.txt", "initial\ncommitted via jj\nfinished via jj new\n");
+    repo.run("status");
+    const beforeNewRev = await readSessionHeadRevision({
+      repoRoot: repo.root,
+      vcsCatalog: getBundledVcsCatalog(),
+    });
+    repo.run("new", "-m", "next");
+    repo.write("a.txt", "initial\ncommitted via jj\nedited later\n");
+    repo.run("status");
+
+    const catalog = getBundledVcsCatalog();
+    const resolve = createArchivedNoteCommitResolver({ repoRoot: repo.root, vcsCatalog: catalog });
+    const worktreeTarget: ExtensionReviewNoteStoreTarget = {
+      key: "jj1",
+      operation: "vcs",
+      spec: ["unstaged", ""],
+      repoRoot: repo.root,
+    };
+
+    expect(
+      await resolve(
+        worktreeTarget,
+        createRecord("a.txt", { new: ["committed via jj"] }, beforeCommitRev),
+      ),
+    ).toEqual({ revisionId: committedSha, logicalId: committedChange });
+
+    expect(
+      await resolve(
+        worktreeTarget,
+        createRecord("a.txt", { new: ["finished via jj new"] }, beforeNewRev),
+      ),
+    ).toEqual(beforeNewRev);
   });
 });
