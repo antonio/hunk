@@ -649,3 +649,56 @@ test("AgentInlineNote strips terminal control sequences from a remote browser no
     });
   }
 });
+
+// Source: Antonio's terminal UX feedback (2026-12-04) — stale notes must show a visible `stale`
+// label in the terminal card header without changing card height, while active notes omit it.
+// Passes when the stale card renders `· stale` in its title row and the active card does not.
+test("AgentInlineNote shows a stale marker in the title only for stale notes", async () => {
+  const note = storedNoteToUserNote(
+    {
+      id: "user:stale-card",
+      source: "user",
+      fileKey: "a.ts",
+      anchor: {
+        newRange: [2, 2],
+        intersectingHunkIndices: [0],
+        ownerHunkIndex: 0,
+        preferred: { side: "new", line: 2 },
+      },
+      summary: "Why this exists",
+      author: "user",
+      editable: true,
+    },
+    "a.ts",
+  );
+  const renderCard = async (stale: boolean) => {
+    const setup = await testRender(
+      <AgentInlineNote
+        annotation={note}
+        anchorSide="new"
+        layout="unified"
+        theme={theme}
+        width={60}
+        stale={stale}
+        thread={{ noteId: note.id, depth: 0 }}
+      />,
+      { width: 61, height: 6 },
+    );
+    try {
+      await act(async () => {
+        await setup.renderOnce();
+      });
+      return setup.captureCharFrame();
+    } finally {
+      await act(async () => {
+        setup.renderer.destroy();
+      });
+    }
+  };
+
+  const activeFrame = await renderCard(false);
+  const staleFrame = await renderCard(true);
+  expect(activeFrame).not.toContain("· stale");
+  expect(staleFrame).toContain("· stale");
+  expect(renderedCardRowCount(staleFrame)).toBe(renderedCardRowCount(activeFrame));
+});
