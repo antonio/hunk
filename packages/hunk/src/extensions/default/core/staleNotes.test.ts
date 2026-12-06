@@ -228,6 +228,7 @@ describe("Archive stale notes", () => {
       commitArchive: async () => {},
     };
 
+    expect(command.key).toBe("A");
     expect(command.isEnabled?.()).toBe(false);
     const detach = attachBuiltInNoteArchiver(storeKey, archiver);
     expect(command.isEnabled?.()).toBe(true);

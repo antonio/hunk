@@ -674,6 +674,7 @@ export function DiffPane({
             ...(storedTarget ? { target: storedTarget } : {}),
             ...(metadata
               ? {
+                  ...(metadata.stale ? { stale: true } : {}),
                   active: metadata.reviewNoteId === activeNoteId,
                   ...(metadata.reviewNoteId === activeNoteId && noteActionKeyLabels
                     ? { actionKeyLabels: noteActionKeyLabels }

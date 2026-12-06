@@ -388,6 +388,7 @@ export function DiffSectionBody({
                 draft={plannedRow.note.draft}
                 actions={plannedRow.note.actions}
                 active={plannedRow.note.active}
+                stale={plannedRow.note.stale}
                 actionKeyLabels={plannedRow.note.actionKeyLabels}
                 onActivate={plannedRow.note.onActivate}
                 thread={plannedRow.note.thread}
