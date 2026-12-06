@@ -9,9 +9,11 @@ import {
 import { createTestStoredNote } from "../../../../../test/helpers/review-store-helpers";
 import {
   groupStoredNotesByFileId,
+  groupThreadedStoredNotesByFileId,
   storedDraftToDraftNote,
   storedNoteToLiveComment,
   storedNoteToUserNote,
+  storedReviewNoteMetadata,
 } from "./reviewNoteMapping";
 
 /** Hunk spans placing new line 4 — the test agent note's line — in hunk 2. */
@@ -168,5 +170,31 @@ describe("groupStoredNotesByFileId", () => {
     expect(
       groupStoredNotesByFileId([missingFile, orphaned], fileByKey, storedNoteToLiveComment),
     ).toEqual({});
+  });
+
+  // Source: Antonio's terminal UX feedback (2026-12-04) — stale notes must carry their stale
+  // status into terminal note metadata so the terminal card shows a visible stale marker.
+  // Passes when stale entries surface `stale: true` and active entries omit it.
+  test("carries stale status onto threaded terminal note projections", () => {
+    const active = createTestStoredNote({ id: "user:active", fileKey: "alpha", source: "user" });
+    const stale = createTestStoredNote({
+      id: "user:stale",
+      fileKey: "alpha",
+      source: "user",
+      resolution: "stale",
+    });
+
+    const grouped = groupThreadedStoredNotesByFileId(
+      [
+        { entry: active, depth: 0, rootId: active.note.id },
+        { entry: stale, depth: 0, rootId: stale.note.id },
+      ],
+      fileByKey,
+      (note, filePath, depth, hasReplies, threadGuide, isStale) =>
+        storedNoteToUserNote(note, filePath, depth, hasReplies, threadGuide, isStale),
+    );
+
+    expect(storedReviewNoteMetadata(grouped.alpha![0]!)?.stale).toBeUndefined();
+    expect(storedReviewNoteMetadata(grouped.alpha![1]!)?.stale).toBe(true);
   });
 });

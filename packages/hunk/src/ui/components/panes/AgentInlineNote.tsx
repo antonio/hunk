@@ -171,6 +171,7 @@ export function measureAgentInlineNoteHeight({
 export function AgentInlineNote({
   annotation,
   active = false,
+  stale = false,
   actionKeyLabels,
   anchorSide,
   file,
@@ -189,6 +190,8 @@ export function AgentInlineNote({
 }: {
   annotation: AgentAnnotation;
   active?: boolean;
+  /** True when the note's resolution is `stale`; appends a `stale` marker to the header. */
+  stale?: boolean;
   actionKeyLabels?: { delete: string; edit: string; reply: string };
   anchorSide?: "old" | "new";
   file?: DiffFile;
@@ -261,8 +264,9 @@ export function AgentInlineNote({
 
   const rangeLabel = annotationRangeLabel(annotation, file);
   const locationTitle = `${inlineNoteTitle(annotation, noteIndex, noteCount)} - ${rangeLabel}`;
-  const titleText =
+  const baseTitleText =
     !draft && thread ? `${threadedInlineNoteTitle(annotation)} · ${rangeLabel}` : locationTitle;
+  const titleText = !draft && stale ? `${baseTitleText} · stale` : baseTitleText;
   const { boxWidth, boxLeft, contentWidth } = agentNoteBoxLayout({
     anchorSide,
     layout,
@@ -367,10 +371,11 @@ export function AgentInlineNote({
     const author = threadedInlineNoteTitle(annotation);
     const path = fileLabel(file);
     const range = annotationRangeLabel(annotation);
+    const staleSuffix = stale ? " · stale" : "";
     // Keep all three identities represented at the minimum card width: author may
     // collapse first, while the path keeps a recognizable tail and the range keeps
     // its leading line address.
-    const fixedSeparatorWidth = 6;
+    const fixedSeparatorWidth = 6 + measureTextWidth(staleSuffix);
     const contentBudget = Math.max(0, savedTitleBudget - fixedSeparatorWidth);
     const rangeBudget = Math.min(
       measureTextWidth(range),
@@ -385,7 +390,7 @@ export function AgentInlineNote({
     const fittedAuthor = fitText(author, authorBudget, "…");
     const fittedPath = fitTrailingText(path, pathBudget);
     const fittedRange = fitText(range, rangeBudget, "…");
-    return ` ${fittedAuthor} · ${fittedPath} ${fittedRange} `;
+    return ` ${fittedAuthor} · ${fittedPath} ${fittedRange}${staleSuffix} `;
   })();
   const displayedSavedTitleText = active
     ? fitText(` ● ${savedTitleText.trim()} `, savedTitleBudget)

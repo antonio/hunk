@@ -139,6 +139,7 @@ export function createArchiveStaleNotesExtension({
       {
         id: ARCHIVE_STALE_NOTES_COMMAND_ID,
         title: "Archive stale notes",
+        key: "A",
         isEnabled: () => getBuiltInNoteArchiver(store) !== undefined,
       },
       async (ctx) => {

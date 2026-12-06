@@ -230,7 +230,7 @@ describe("saved notes (PTY)", () => {
       return result.stdout.toString().trim();
     };
 
-    // 1. Saving off: Agent menu omits "Archive stale notes…".
+    // 1. Saving off: Agent menu omits "Archive stale notes…" and `A` does not open the dialog.
     const withoutSave = await harness.launchHunk({
       args: ["diff", "--mode", "unified"],
       cwd: fixture.dir,
@@ -240,16 +240,19 @@ describe("saved notes (PTY)", () => {
     });
     try {
       await withoutSave.waitForText(/alpha\.ts/, { timeout: 20_000 });
+      await harness.ensureKeyboardIsLive(withoutSave);
+      await withoutSave.press(["shift", "a"]);
       const agentMenu = await harness.clickAndWaitForText(withoutSave, /Agent/, /Agent notes/, {
         timeout: 5_000,
       });
       expect(agentMenu).not.toContain("Archive stale notes");
+      expect(agentMenu).not.toContain("No stale notes");
     } finally {
       withoutSave.close();
     }
 
     // 2. Saving on: add note on uncommitted alpha.ts, commit it, edit alpha.ts and reload so
-    // the note goes stale, then archive it via Agent → Archive stale notes….
+    // the note visibly displays `· stale`, then archive it with the `A` shortcut.
     const session = await harness.launchHunk({
       args: ["diff", "--mode", "unified", "--save-notes"],
       cwd: fixture.dir,
@@ -272,12 +275,9 @@ describe("saved notes (PTY)", () => {
       writeFileSync(join(fixture.dir, "alpha.ts"), "export const alpha = 99;\n");
 
       await session.press("r");
-      await session.waitForText(/99/, { timeout: 10_000 });
+      await session.waitForText(/· stale/, { timeout: 10_000 });
 
-      await harness.clickAndWaitForText(session, /Agent/, /Archive stale notes/, {
-        timeout: 5_000,
-      });
-      await harness.clickAndWaitForText(session, /Archive stale notes/, /Archive 1 stale note\?/, {
+      await harness.pressAndWaitForText(session, ["shift", "a"], /Archive 1 stale note\?/, {
         timeout: 5_000,
       });
       await harness.pressAndWaitForText(session, "return", /Archived 1 stale note\./, {

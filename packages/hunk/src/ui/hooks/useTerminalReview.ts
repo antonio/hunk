@@ -437,7 +437,7 @@ export function useTerminalReview({
       groupThreadedStoredNotesByFileId(
         threadedStoredNotes,
         fileByKey,
-        (note, filePath, depth, hasReplies) => {
+        (note, filePath, depth, hasReplies, _threadGuide, stale) => {
           const visibleThread = visibleThreadById.get(note.id);
           const renderDepth = visibleThread?.visibleDepth ?? depth;
           const threadGuide = {
@@ -445,8 +445,8 @@ export function useTerminalReview({
             ancestorHasNextSibling: visibleThread?.visibleAncestorHasNextSibling ?? [],
           };
           return note.source === "user"
-            ? storedNoteToUserNote(note, filePath, renderDepth, hasReplies, threadGuide)
-            : storedNoteToLiveComment(note, filePath, renderDepth, hasReplies, threadGuide);
+            ? storedNoteToUserNote(note, filePath, renderDepth, hasReplies, threadGuide, stale)
+            : storedNoteToLiveComment(note, filePath, renderDepth, hasReplies, threadGuide, stale);
         },
       ),
     [fileByKey, threadedStoredNotes, visibleThreadById],
