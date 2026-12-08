@@ -74,7 +74,7 @@ Chords that use Ctrl, Cmd, Alt, Tab, or a function key stay with the browser and
 ## Tools only in the browser
 
 - **Line-range notes.** Drag in the line-number gutter to select lines and write a note on them. Several notes can be open at once, and an unsaved note survives reloading the tab.
-- **Notes.** Add, edit, reply to, and delete your notes from the note card or with the same keys as the terminal.
+- **Notes.** Add, edit, reply to, and delete your notes from the note card or with the same keys as the terminal. When saving notes is enabled (`save_notes = true` or `--save-notes`), headless `--web` reviews save and restore notes across restarts and load archived notes on commit and range reviews using the same note store as the terminal UI.
 - **Command palette and go to file.** Every command the page supports, searchable, with its key.
 - **Links.** The address bar follows the file, hunk, or note you are on, so back and forward work. **Copy link** copies a link to the review or to the current hunk or note. A link to something the page hides (a filtered file, a file "Hide viewed" hides, or an agent note while agent notes are off) says so in a notice instead of changing your view.
 - **Image previews.** Changed images compare side by side, by swipe, or by onion skin. Added and deleted images show their one side.
