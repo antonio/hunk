@@ -38,6 +38,7 @@ import { resolveStartupUpdateNotice } from "../../core/process/updateNotice";
 import { deriveReviewRefreshRequest } from "../../core/run/reviewRefresh";
 import { startInputWatch, type WatchedInputRuntime } from "../../core/watch/inputWatch";
 import { createExtensionSession, type ExtensionSession } from "../../extensions/session";
+import { createNoteStoreSessionController } from "../../extensions/noteStoreSession";
 import type { ExtensionLoadResult } from "../../extensions/types";
 import { sanitizeTerminalLine } from "../../lib/terminalText";
 import { HunkUserError } from "../../core/run/errors";
@@ -55,6 +56,12 @@ import { HUNK_REVIEW_CAPABILITY_HEADER, reviewHttpPath } from "../../session/rev
 import { reviewProcessCapability, reviewProcessUrl } from "../review/capability";
 import { ReviewSessionHost } from "../review/reviewSessionHost";
 import { buildReviewPresentationDefaults, buildReviewSharedState } from "../review/sharedState";
+import {
+  createArchivedNoteCommitResolver,
+  openSessionCommitCheck,
+  readReviewCoveredRevisions,
+  readSessionHeadRevision,
+} from "../savedNoteCommits";
 import type { ReviewPresentationDefaults } from "../../session/reviewSharedState";
 import { createHunkSessionBridge } from "./bridge";
 import { ReviewReloadCoordinator, withReloadVcsCatalog } from "./reloadCoordinator";
@@ -333,6 +340,17 @@ export async function runHeadlessReview(
   let unsubscribeHost: () => void = () => {};
   let snapshotQueued = false;
 
+  const noteStoreSession = createNoteStoreSessionController({
+    env: deps.env,
+    notify: (message, type) => {
+      if (type === "warning") stderr(noticeLine(message));
+    },
+    openCommitCheck: openSessionCommitCheck,
+    readHeadRevision: readSessionHeadRevision,
+    createArchiveCommitResolver: createArchivedNoteCommitResolver,
+    readReviewCommits: readReviewCoveredRevisions,
+  });
+
   /** Publish the host's current state to the daemon, as the terminal's session bridge does. */
   const publishSnapshot = () => {
     snapshotQueued = false;
@@ -378,6 +396,11 @@ export async function runHeadlessReview(
       unsubscribeStore();
       unsubscribeShared();
     };
+    noteStoreSession.sync({
+      bootstrap: mountedBootstrap,
+      extensions: extensionSession.current,
+      reviewStore: attached.store,
+    });
     publishSnapshot();
   };
 
@@ -467,6 +490,7 @@ export async function runHeadlessReview(
       deps.registrationTimeoutMs ?? HEADLESS_REGISTRATION_TIMEOUT_MS,
     );
   } catch (error) {
+    await noteStoreSession.stop();
     unsubscribeHost();
     hostClient.setBridge(null);
     runtime.stop();
@@ -532,6 +556,7 @@ export async function runHeadlessReview(
       unregisterRefresh();
       try {
         await coordinator.settleStartedWrites();
+        await noteStoreSession.stop();
         await extensionSession.shutdown();
       } finally {
         unsubscribeHost();
