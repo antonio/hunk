@@ -1,16 +1,24 @@
 import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
+import { createTestGitRepository } from "../../../../../test/helpers/vcs-repositories";
 import type { AppBootstrap } from "../../core/bootstrap";
 import { loadAppBootstrap } from "../../core/changeset/loaders";
 import { STML_REFERENCE_WIDTH } from "../../core/stml/layout";
+import {
+  appendArchivedNotes,
+  builtInNoteStoreDirectory,
+  createFileNoteStore,
+  listSavedReviews,
+} from "../../extensions/default/core/notes";
 import { createEmptyExtensionLoadResult, type ExtensionLoadResult } from "../../extensions/types";
 import type { SessionBrokerClient } from "../../session/broker/brokerClient";
 import type { HunkSessionServerMessage, HunkSessionSnapshot } from "../../session/types";
 import { createWatchTestRuntime } from "../../../../../test/helpers/watchTest";
 import { ReviewProducer } from "../review/producer";
+import { getBundledVcsCatalog } from "../vcsCatalog";
 import { runHeadlessReview, type HeadlessReviewSession } from "./headlessReviewRunner";
 import type { ReviewUrlOpener } from "./openReview";
 import { createInitialSessionSnapshot, createSessionRegistration } from "./registration";
@@ -110,6 +118,7 @@ async function startTestHeadlessReview(
     stderrIsTTY?: boolean;
     waitForRegistration?: () => Promise<void>;
     registrationTimeoutMs?: number;
+    env?: NodeJS.ProcessEnv;
   } = {},
 ) {
   const fake = createTestRuntime(bootstrap, options.waitForRegistration);
@@ -149,7 +158,7 @@ async function startTestHeadlessReview(
     createReviewRuntime: () => fake.runtime,
     stdout: (text) => stdout.push(text),
     stderr: (text) => stderr.push(text),
-    env: { HUNK_MCP_PORT: "45555" },
+    env: { HUNK_MCP_PORT: "45555", ...options.env },
     signals,
     resolveUpdateNotice: async () => ({ key: "update", message: "an update notice" }) as never,
     watchRuntime,
@@ -581,5 +590,165 @@ describe("runHeadlessReview", () => {
     expect(error?.message).toBe(
       "could not serve this review through the session daemon on 127.0.0.1:45555. The session daemon is disabled for this process (HUNK_MCP_DISABLE=1).",
     );
+  });
+
+  // Source: Antonio's decision to add saved notes to `--web` (2026-12-06) — headless browser
+  // reviews share the same note-store policy as the terminal: saving is off by default; with
+  // `saveNotes: true`, notes added through the browser's `notes/add-user` action are saved and
+  // flushed on shutdown and restored on the next `--web` launch.
+  test("saves and restores browser notes across headless --web sessions when saveNotes is on", async () => {
+    const stateHome = mkdtempSync(join(tmpdir(), "hunk-headless-notes-"));
+    directories.push(stateHome);
+    const env = { XDG_STATE_HOME: stateHome };
+    const notesDir = builtInNoteStoreDirectory(env);
+    const builtInEntry = (store = createFileNoteStore(notesDir)) => ({
+      extensionId: "hunk",
+      origin: "bundled" as const,
+      store,
+    });
+
+    const loadDiffBootstrap = async (left: string, right: string, saveNotes: boolean) => {
+      const bootstrap = (await loadAppBootstrap({
+        kind: "diff",
+        left,
+        right,
+        options: { open: false, saveNotes },
+      })) as AppBootstrap<ExtensionLoadResult>;
+      bootstrap.extensions = createEmptyExtensionLoadResult(dirname(left));
+      bootstrap.extensions.registry.noteStores.push(builtInEntry());
+      return bootstrap;
+    };
+
+    const { left, right } = await createTestHeadlessBootstrap({ open: false });
+
+    // 1. Saving off: adding a note saves nothing.
+    const offReview = await startTestHeadlessReview(
+      await loadDiffBootstrap(left, right, false),
+      undefined,
+      { env },
+    );
+    const offFileKey = offReview.session.getHost().store.getSnapshot().document.files[0]!.key;
+    offReview.session.runtime.reviewProducer.applyIntent(
+      {
+        type: "notes/add-user",
+        fileKey: offFileKey,
+        hunkIndex: 0,
+        body: "Not saved",
+        author: "Antonio",
+      },
+      { noteId: "user:web-off", timestamp: "2026-12-06T10:00:00.000Z" },
+    );
+    await offReview.session.shutdown();
+    await offReview.exited;
+    expect(await listSavedReviews(notesDir)).toEqual([]);
+
+    // 2. Saving on: adding a note persists it on shutdown.
+    const first = await startTestHeadlessReview(
+      await loadDiffBootstrap(left, right, true),
+      undefined,
+      { env },
+    );
+    const firstFileKey = first.session.getHost().store.getSnapshot().document.files[0]!.key;
+    first.session.runtime.reviewProducer.applyIntent(
+      {
+        type: "notes/add-user",
+        fileKey: firstFileKey,
+        hunkIndex: 0,
+        body: "Persisted web note",
+        author: "Antonio",
+      },
+      { noteId: "user:web-1", timestamp: "2026-12-06T10:00:00.000Z" },
+    );
+    await first.session.shutdown();
+    await first.exited;
+    expect(await listSavedReviews(notesDir)).toHaveLength(1);
+
+    // 3. Relaunch with saving on: the saved note restores into the host store and snapshot.
+    const second = await startTestHeadlessReview(
+      await loadDiffBootstrap(left, right, true),
+      undefined,
+      { env },
+    );
+    const deadline = Date.now() + 2_000;
+    while (
+      second.session.getHost().store.getSnapshot().userNotes.length === 0 &&
+      Date.now() < deadline
+    ) {
+      await Bun.sleep(10);
+    }
+    expect(
+      second.session
+        .getHost()
+        .store.getSnapshot()
+        .userNotes.map(({ note }) => note.summary),
+    ).toEqual(["Persisted web note"]);
+    await second.session.shutdown();
+    await second.exited;
+  });
+
+  // Source: Antonio's decision to add saved notes to `--web` (2026-12-06) — opening a commit
+  // review (`hunk show <sha> --web`) with saving on loads matching archived notes for that commit.
+  test("restores matching archived notes in a headless --web commit review", async () => {
+    const stateHome = mkdtempSync(join(tmpdir(), "hunk-headless-archive-"));
+    directories.push(stateHome);
+    const repo = createTestGitRepository("hunk-headless-archive-repo-");
+    directories.push(dirname(repo.root));
+    repo.write("alpha.ts", "export const alpha = 1;\n");
+    repo.run("add", "alpha.ts");
+    repo.run("commit", "-qm", "initial");
+    repo.write("alpha.ts", "export const alpha = 2;\n");
+    repo.run("commit", "-qam", "bump alpha");
+    const sha = repo.run("rev-parse", "HEAD");
+
+    const env = { XDG_STATE_HOME: stateHome };
+    const notesDir = builtInNoteStoreDirectory(env);
+    await appendArchivedNotes(notesDir, [
+      {
+        record: {
+          note: {
+            id: "user:archived-web-1",
+            source: "user",
+            fileKey: "alpha",
+            anchor: { intersectingHunkIndices: [0], newRange: [1, 1] },
+            summary: "Archived note shown in web",
+            editable: true,
+          },
+          filePath: "alpha.ts",
+          contentIdentity: "content:alpha",
+          anchorText: { new: ["export const alpha = 2;"] },
+        },
+        archivedAt: "2026-12-06T10:00:00.000Z",
+        sourceTarget: { key: "wt", operation: "vcs", spec: ["unstaged", ""], repoRoot: repo.root },
+        commit: { revisionId: sha },
+      },
+    ]);
+
+    const bootstrap = (await loadAppBootstrap(
+      { kind: "show", ref: sha, options: { open: false, saveNotes: true } },
+      { cwd: repo.root, vcsCatalog: getBundledVcsCatalog() },
+    )) as AppBootstrap<ExtensionLoadResult>;
+    bootstrap.extensions = createEmptyExtensionLoadResult(repo.root);
+    bootstrap.extensions.registry.noteStores.push({
+      extensionId: "hunk",
+      origin: "bundled",
+      store: createFileNoteStore(notesDir),
+    });
+
+    const review = await startTestHeadlessReview(bootstrap, undefined, { env });
+    const deadline = Date.now() + 2_000;
+    while (
+      review.session.getHost().store.getSnapshot().userNotes.length === 0 &&
+      Date.now() < deadline
+    ) {
+      await Bun.sleep(10);
+    }
+    expect(
+      review.session
+        .getHost()
+        .store.getSnapshot()
+        .userNotes.map(({ note }) => note.summary),
+    ).toEqual(["Archived note shown in web"]);
+    await review.session.shutdown();
+    await review.exited;
   });
 });

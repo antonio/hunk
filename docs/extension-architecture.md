@@ -307,6 +307,10 @@ through the host-only `notes/restore` action (`core/review/noteRecords.ts` place
 recorded line text, `core/review/noteReconciliation.ts`); it then saves the complete owned set on every note change, one save at a time,
 and saves nothing after a failed or late load. Pending saves are registered on the extension
 registry, which waits for them within the shutdown bound. The built-in store is a bundled core
+`packages/hunk/src/extensions/noteStoreSession.ts` owns note-store selection, startup pruning,
+built-in archive handoff, and commit-range archived-note loading in one renderer-free controller
+shared by `ui/hooks/useNoteStoreSync.ts` (terminal reviews) and
+`app/session/headlessReviewRunner.ts` (headless `--web` reviews). The bundled built-in store
 extension (`packages/hunk/src/extensions/default/core/notes.ts`): one file per review under the
 user's state directory, replaced whole through a temporary file and a rename. The hook uses it only
 when no user extension registered a store and the resolved `saveNotes` option is on; `save_notes`
