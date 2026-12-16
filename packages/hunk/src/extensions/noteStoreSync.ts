@@ -340,6 +340,13 @@ export function createNoteStoreSync({
     if (restored.length > 0) reviewStore.dispatch({ type: "notes/restore", notes: restored });
 
     let seen = reviewStore.getSnapshot();
+    const writtenDuringLoad = selectStoredReviewNotes(seen).some(
+      ({ note }) => !preexisting.has(note.id) && !loadedIds.has(note.id),
+    );
+    if (writtenDuringLoad) {
+      captureOwnedRecords();
+      requestSave();
+    }
     unsubscribe = reviewStore.subscribe(() => {
       const next = reviewStore.getSnapshot();
       if (next.liveNotes === seen.liveNotes && next.userNotes === seen.userNotes) return;
