@@ -21,8 +21,10 @@ import {
   attachBuiltInNoteArchiver,
   builtInNoteStoreDirectory,
   createFileNoteStore,
+  filterArchivedNotesByCommits,
   getBuiltInNoteArchiver,
   listArchivedNotes,
+  listArchivedNotesForRepo,
   listSavedReviews,
   removeGoneSavedReviews,
   removeSavedReviewsChangedBefore,
@@ -367,5 +369,51 @@ describe("archived stale notes", () => {
 
     detach();
     expect(getBuiltInNoteArchiver(firstStore)).toBeUndefined();
+  });
+
+  // Source: archive design D3 (task note, 2026-11-30) — loading archived notes for a commit or
+  // range review matches only entries from the same canonical repository whose commit matches a
+  // covered revision by revisionId or logicalId, ignoring uncommitted entries and other repos.
+  test("selects archived notes for one repository and matches covered commits by revisionId or logicalId", async () => {
+    const directory = createTestNotesDirectory();
+    const repoA = mkdtempSync(join(tmpdir(), "hunk-archive-repo-a-"));
+    const repoB = mkdtempSync(join(tmpdir(), "hunk-archive-repo-b-"));
+    try {
+      await appendArchivedNotes(directory, [
+        createArchivedEntry("1", {
+          sourceTarget: { key: "k1", operation: "vcs", spec: ["unstaged", ""], repoRoot: repoA },
+          commit: { revisionId: "sha-1" },
+        }),
+        createArchivedEntry("2", {
+          sourceTarget: {
+            key: "k2",
+            operation: "vcs",
+            spec: ["unstaged", ""],
+            repoRoot: `${repoA}/`,
+          },
+          commit: { revisionId: "sha-old", logicalId: "jj-change-2" },
+        }),
+        createArchivedEntry("3", {
+          sourceTarget: { key: "k3", operation: "vcs", spec: ["unstaged", ""], repoRoot: repoA },
+        }),
+        createArchivedEntry("4", {
+          sourceTarget: { key: "k4", operation: "vcs", spec: ["unstaged", ""], repoRoot: repoB },
+          commit: { revisionId: "sha-1" },
+        }),
+      ]);
+
+      const forRepoA = await listArchivedNotesForRepo(directory, repoA);
+      expect(forRepoA.map((entry) => entry.record.note.id).sort()).toEqual(["user:1", "user:2"]);
+
+      const matched = filterArchivedNotesByCommits(forRepoA, [
+        { revisionId: "sha-1" },
+        { revisionId: "sha-rewritten", logicalId: "jj-change-2" },
+      ]);
+      expect(matched.map((entry) => entry.record.note.id).sort()).toEqual(["user:1", "user:2"]);
+      expect(filterArchivedNotesByCommits(forRepoA, [{ revisionId: "sha-other" }])).toEqual([]);
+    } finally {
+      rmSync(repoA, { recursive: true, force: true });
+      rmSync(repoB, { recursive: true, force: true });
+    }
   });
 });

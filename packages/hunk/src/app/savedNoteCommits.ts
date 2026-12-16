@@ -479,3 +479,104 @@ export function createArchivedNoteCommitResolver(
     return undefined;
   };
 }
+
+/** Collect revision ids reachable from `revision` (inclusive), bounded by `ARCHIVE_HISTORY_SCAN_LIMIT`. */
+async function collectAncestorIds(
+  adapter: VcsAdapter,
+  repoRoot: string,
+  revision: string,
+): Promise<Set<string>> {
+  const ids = new Set<string>([revision]);
+  if (!adapter.history) return ids;
+  let source: VcsHistorySource | undefined;
+  let read = 0;
+  try {
+    source = await adapter.history.open({ revision }, { cwd: repoRoot });
+    while (read < ARCHIVE_HISTORY_SCAN_LIMIT) {
+      const page = await source.read({
+        limit: Math.min(HISTORY_PAGE_SIZE, ARCHIVE_HISTORY_SCAN_LIMIT - read),
+      });
+      for (const commit of page.commits) ids.add(commit.revisionId);
+      read += page.commits.length;
+      if (page.done) break;
+    }
+  } catch {
+    // Keep whatever ids were collected so far.
+  } finally {
+    await source?.close().catch(() => undefined);
+  }
+  return ids;
+}
+
+/**
+ * List the commits covered by a single-commit (`show`) or comparison (`base..head`) review
+ * through the repository's VCS provider, carrying `logicalId` when supplied. Returns an empty
+ * array for working-tree, patch, or non-history reviews.
+ */
+export async function readReviewCoveredRevisions(
+  target: ExtensionReviewNoteStoreTarget,
+  context: Pick<ReloadContext, "repoRoot" | "vcsCatalog">,
+): Promise<readonly ReviewNoteRevision[]> {
+  const repoRoot = context.repoRoot ?? target.repoRoot;
+  const adapter =
+    repoRoot && context.vcsCatalog ? resolveVcsAdapter(repoRoot, context.vcsCatalog) : undefined;
+
+  if (target.operation === "show" && target.review?.kind === "commit") {
+    const commit =
+      adapter && repoRoot
+        ? await readSingleCommit(adapter, repoRoot, target.review.revision)
+        : undefined;
+    return [commit ? toNoteRevision(commit) : { revisionId: target.review.revision }];
+  }
+
+  if (target.operation !== "vcs" || target.review?.kind !== "comparison") return [];
+  const { base, head } = target.review;
+  if (!adapter?.history || !repoRoot) return [{ revisionId: head }];
+
+  let source: VcsHistorySource | undefined;
+  const visited: ExtensionVcsHistoryCommit[] = [];
+  const frontier = new Set<string>();
+  let isFirst = true;
+  let sawBase = false;
+  let read = 0;
+
+  try {
+    source = await adapter.history.open({ revision: head }, { cwd: repoRoot });
+    while (read < ARCHIVE_HISTORY_SCAN_LIMIT) {
+      const page = await source.read({
+        limit: Math.min(HISTORY_PAGE_SIZE, ARCHIVE_HISTORY_SCAN_LIMIT - read),
+      });
+      for (const commit of page.commits) {
+        read += 1;
+        const active = isFirst || frontier.delete(commit.revisionId);
+        isFirst = false;
+        if (!active) continue;
+        if (commit.revisionId === base) {
+          sawBase = true;
+          if (frontier.size === 0) break;
+          continue;
+        }
+        visited.push(commit);
+        for (const parent of commit.parentRevisionIds) {
+          if (parent === base) sawBase = true;
+          else frontier.add(parent);
+        }
+        if (frontier.size === 0) break;
+      }
+      if (page.done || frontier.size === 0) break;
+    }
+  } catch {
+    return [{ revisionId: head }];
+  } finally {
+    await source?.close().catch(() => undefined);
+  }
+
+  if (sawBase && frontier.size === 0) {
+    return visited.map(toNoteRevision);
+  }
+
+  // `base` was not reached on every path (e.g. a diverged `branchA..branchB` comparison):
+  // exclude `base` and its ancestors so only commits in `(base, head]` remain.
+  const excluded = await collectAncestorIds(adapter, repoRoot, base);
+  return visited.filter((commit) => !excluded.has(commit.revisionId)).map(toNoteRevision);
+}

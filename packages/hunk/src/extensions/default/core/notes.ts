@@ -17,6 +17,7 @@ import { randomUUID } from "node:crypto";
 import { access, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { resolveCanonicalPath } from "../../../core/run/paths";
 import type {
   ExtensionFactory,
   ExtensionNoteStore,
@@ -409,4 +410,41 @@ export function attachBuiltInNoteArchiver(
 /** Return the active host archiver for one built-in store instance, if saving is on with it. */
 export function getBuiltInNoteArchiver(store: ExtensionNoteStore): BuiltInNoteArchiver | undefined {
   return builtInArchivers.get(store);
+}
+
+/**
+ * List archived notes belonging to `repoRoot` (matched canonically) that carry a commit.
+ * Callers check this before walking VCS history so a repository with no archived notes pays zero
+ * VCS cost on commit or range reviews.
+ */
+export async function listArchivedNotesForRepo(
+  directory: string,
+  repoRoot: string,
+): Promise<ArchivedReviewNote[]> {
+  const canonicalRoot = resolveCanonicalPath(repoRoot);
+  const entries = await readArchiveEntries(directory);
+  return entries.filter(
+    (entry) =>
+      entry.commit !== undefined &&
+      entry.sourceTarget.repoRoot !== undefined &&
+      resolveCanonicalPath(entry.sourceTarget.repoRoot) === canonicalRoot,
+  );
+}
+
+/** Keep archived entries whose attributed commit matches any covered revision by id or logicalId. */
+export function filterArchivedNotesByCommits(
+  entries: readonly ArchivedReviewNote[],
+  covered: readonly ExtensionReviewNoteRevision[],
+): ArchivedReviewNote[] {
+  if (entries.length === 0 || covered.length === 0) return [];
+  const revisionIds = new Set(covered.map((commit) => commit.revisionId));
+  const logicalIds = new Set(
+    covered.flatMap((commit) => (commit.logicalId !== undefined ? [commit.logicalId] : [])),
+  );
+  return entries.filter(
+    (entry) =>
+      entry.commit !== undefined &&
+      (revisionIds.has(entry.commit.revisionId) ||
+        (entry.commit.logicalId !== undefined && logicalIds.has(entry.commit.logicalId))),
+  );
 }

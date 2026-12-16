@@ -46,6 +46,7 @@ import { buildReviewPresentationDefaults, buildReviewSharedState } from "../app/
 import {
   createArchivedNoteCommitResolver,
   openSessionCommitCheck,
+  readReviewCoveredRevisions,
   readSessionHeadRevision,
 } from "../app/savedNoteCommits";
 import type { HunkSessionBrokerClient } from "../session/broker/brokerClient";
@@ -331,6 +332,7 @@ export function App({
     openCommitCheck: openSessionCommitCheck,
     readHeadRevision: readSessionHeadRevision,
     createArchiveCommitResolver: createArchivedNoteCommitResolver,
+    readReviewCommits: readReviewCoveredRevisions,
   });
   // Note-layer visibility is shared review state, so it lives in the review store
   // alongside the notes it governs rather than in local app state.
