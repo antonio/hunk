@@ -82,7 +82,7 @@ describe("review resume state", () => {
     expect(
       resumed
         .getLiveCommentSummaries()
-        .map((comment) => [comment.commentId, comment.filePath, comment.line]),
+        .map((comment) => [comment.noteId, comment.filePath, comment.line]),
     ).toEqual([
       ["mcp:agent-1", "beta.ts", 20],
       ["mcp:agent-2", "beta.ts", 20],
