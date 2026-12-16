@@ -69,7 +69,7 @@ function notesCacheKey(visibleAgentNotes: VisibleAgentNote[]) {
   }
 
   return `:notes:${visibleAgentNotes
-    .map(({ annotation, actions, thread, source }) => {
+    .map(({ annotation, actions, thread, source, stale }) => {
       const key = JSON.stringify({
         author: annotation.author,
         id: annotation.id,
@@ -77,6 +77,7 @@ function notesCacheKey(visibleAgentNotes: VisibleAgentNote[]) {
         oldRange: annotation.oldRange,
         rationale: annotation.rationale,
         source: annotation.source,
+        stale,
         summary: annotation.summary,
         title: annotation.title,
         // Bounds also carry keyboard note targets, including whether this card is selectable.

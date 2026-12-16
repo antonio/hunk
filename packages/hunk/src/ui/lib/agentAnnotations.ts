@@ -25,6 +25,8 @@ export interface VisibleAgentNote {
   anchor: ReviewRangeAnchor;
   source?: ReviewNoteSource | "draft";
   editable?: boolean;
+  /** True when the stored note's resolution is `stale`, so the card header marks it. */
+  stale?: boolean;
   /** Whether keyboard note actions currently address this semantic card. */
   active?: boolean;
   /** Resolved keyboard labels advertised while the card is active. */

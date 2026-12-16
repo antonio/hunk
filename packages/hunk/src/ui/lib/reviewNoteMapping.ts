@@ -33,6 +33,8 @@ export interface StoredReviewNoteRenderMetadata {
   hasReplies?: boolean;
   hasNextSibling?: boolean;
   ancestorHasNextSibling?: readonly boolean[];
+  /** True when the note's resolution is `stale`, so terminal cards can label it. */
+  stale?: boolean;
   semanticallyStored: true;
 }
 
@@ -123,6 +125,7 @@ export function storedNoteToLiveComment(
   threadDepth = 0,
   hasReplies = false,
   threadGuide?: Pick<StoredReviewNoteRenderMetadata, "ancestorHasNextSibling" | "hasNextSibling">,
+  stale = false,
 ): LiveComment & OptionalStoredReviewNoteRenderMetadata {
   const anchorLine = reviewNoteAnchorLine(note);
   return {
@@ -131,6 +134,7 @@ export function storedNoteToLiveComment(
     ...(note.parentId ? { parentId: note.parentId } : {}),
     threadDepth,
     ...(hasReplies ? { hasReplies: true } : {}),
+    ...(stale ? { stale: true } : {}),
     ...threadGuide,
     semanticallyStored: true,
     source: "mcp",
@@ -152,6 +156,7 @@ export function storedNoteToUserNote(
   threadDepth = 0,
   hasReplies = false,
   threadGuide?: Pick<StoredReviewNoteRenderMetadata, "ancestorHasNextSibling" | "hasNextSibling">,
+  stale = false,
 ): UserReviewNote {
   const anchorLine = reviewNoteAnchorLine(note);
   return {
@@ -160,6 +165,7 @@ export function storedNoteToUserNote(
     ...(note.parentId ? { parentId: note.parentId } : {}),
     threadDepth,
     ...(hasReplies ? { hasReplies: true } : {}),
+    ...(stale ? { stale: true } : {}),
     ...threadGuide,
     semanticallyStored: true,
     source: "user",
@@ -226,6 +232,7 @@ export function groupThreadedStoredNotesByFileId<T>(
     depth: number,
     hasReplies: boolean,
     threadGuide: Pick<StoredReviewNoteRenderMetadata, "ancestorHasNextSibling" | "hasNextSibling">,
+    stale: boolean,
   ) => T,
 ): Record<string, T[]> {
   const result: Record<string, T[]> = {};
@@ -245,7 +252,14 @@ export function groupThreadedStoredNotesByFileId<T>(
           : [],
     };
     (result[file.id] ??= []).push(
-      project(entry.note, file.path, renderDepth, hasReplies, threadGuide),
+      project(
+        entry.note,
+        file.path,
+        renderDepth,
+        hasReplies,
+        threadGuide,
+        entry.resolution === "stale",
+      ),
     );
   }
   return result;
