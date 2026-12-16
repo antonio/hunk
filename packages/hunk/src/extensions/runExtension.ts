@@ -1068,6 +1068,9 @@ export function createExtensionApi(
       if (typeof handler !== "function") {
         throw new Error("registerCommand requires a handler function.");
       }
+      if (command.isEnabled !== undefined && typeof command.isEnabled !== "function") {
+        throw new Error("registerCommand isEnabled must be a function.");
+      }
 
       // Parse every chord at registration so a typo fails the author loudly
       // here, instead of registering a binding that silently never fires. An

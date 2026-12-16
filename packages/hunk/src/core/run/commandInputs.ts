@@ -506,6 +506,15 @@ export type NotesCommandInput =
   | { kind: "notes"; action: "list"; output: SessionCommandOutput }
   | {
       kind: "notes";
+      action: "archive";
+      /** Filter archived notes by repository-relative file path. */
+      file?: string;
+      /** Filter archived notes by attributed commit revisionId or logicalId prefix. */
+      commit?: string;
+      output: SessionCommandOutput;
+    }
+  | {
+      kind: "notes";
       action: "prune";
       /** Prune by age; without it, prune reviews whose subject no longer exists. */
       olderThanMs?: number;

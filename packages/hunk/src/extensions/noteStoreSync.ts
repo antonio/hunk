@@ -18,6 +18,7 @@ import {
   restoreReviewNoteRecords,
   selectReviewNoteRecords,
   type ReviewNoteRecord,
+  type ReviewNoteRevision,
 } from "../core/review/noteRecords";
 import { reviewNoteWithinSizeLimit } from "../core/review/noteSize";
 import { selectStoredReviewNotes } from "../core/review/selectors";
@@ -41,6 +42,8 @@ export interface NoteStoreSyncOptions {
   target: ExtensionReviewNoteStoreTarget;
   reviewStore: ReviewStore;
   notify: (message: string, type: ExtensionNotifyType) => void;
+  /** Reads the repository's current head revision once per newly saved note batch, when available. */
+  readRevision?: () => Promise<ReviewNoteRevision | undefined>;
   loadTimeoutMs?: number;
 }
 
@@ -50,6 +53,8 @@ export interface NoteStoreSync {
   readonly loaded: Promise<void>;
   /** Resolve once no save is running or waiting. */
   flush(): Promise<void>;
+  /** Return the saved record (original file path, line text, recorded revision) for one note id. */
+  recordedRecord(noteId: string): ReviewNoteRecord | undefined;
   /** Stop restoring and stop saving new changes; a save already running completes. */
   dispose(): void;
 }
@@ -129,6 +134,29 @@ function parseStoredNote(value: unknown): ReviewNote | undefined {
   return reviewNoteWithinSizeLimit(note) ? note : undefined;
 }
 
+/** Validate one optional recorded revision from a store, returning undefined when malformed. */
+function parseRecordedRevision(
+  value: unknown,
+): { ok: true; revision?: ReviewNoteRevision } | { ok: false } {
+  if (value === undefined) return { ok: true };
+  if (
+    !isRecord(value) ||
+    typeof value.revisionId !== "string" ||
+    value.revisionId === "" ||
+    (value.logicalId !== undefined &&
+      (typeof value.logicalId !== "string" || value.logicalId === ""))
+  ) {
+    return { ok: false };
+  }
+  return {
+    ok: true,
+    revision: {
+      revisionId: value.revisionId,
+      ...(value.logicalId !== undefined ? { logicalId: value.logicalId } : {}),
+    },
+  };
+}
+
 /**
  * Read what a store's `load` returned, keeping every record Hunk can place and counting the
  * rest. Store code is extension code, so nothing it returns is trusted.
@@ -143,11 +171,15 @@ export function parseStoredReviewNoteRecords(value: unknown): {
   for (const item of value) {
     const note = isRecord(item) ? parseStoredNote(item.note) : undefined;
     const anchorText = isRecord(item) ? item.anchorText : undefined;
+    const parsedRevision = isRecord(item)
+      ? parseRecordedRevision(item.recordedRevision)
+      : ({ ok: false } as const);
     if (
       !note ||
       !isRecord(item) ||
       typeof item.filePath !== "string" ||
       typeof item.contentIdentity !== "string" ||
+      !parsedRevision.ok ||
       (anchorText !== undefined &&
         (!isRecord(anchorText) ||
           (anchorText.old !== undefined && !isStringArray(anchorText.old)) ||
@@ -161,6 +193,7 @@ export function parseStoredReviewNoteRecords(value: unknown): {
       filePath: item.filePath,
       contentIdentity: item.contentIdentity,
       ...(anchorText ? { anchorText: structuredClone(anchorText) } : {}),
+      ...(parsedRevision.revision ? { recordedRevision: parsedRevision.revision } : {}),
     });
   }
   return { records, rejected };
@@ -178,6 +211,7 @@ export function createNoteStoreSync({
   target,
   reviewStore,
   notify,
+  readRevision,
   loadTimeoutMs = NOTE_STORE_LOAD_TIMEOUT_MS,
 }: NoteStoreSyncOptions): NoteStoreSync {
   const preexisting = new Set(
@@ -185,8 +219,10 @@ export function createNoteStoreSync({
   );
   const loadedIds = new Set<string>();
   const owns = (noteId: string) => loadedIds.has(noteId) || !preexisting.has(noteId);
-  // Each note's path and line text as first recorded, so later saves keep what it was written on.
+  // Each note's path, line text, and revision as first recorded, so later saves keep what it was written on.
   const recorded = new Map<string, ReviewNoteRecord>();
+  // Notes whose revision lookup has already run, so an unavailable revision is not queried repeatedly.
+  const revisionAttempted = new Set<string>();
 
   let disposed = false;
   let unsubscribe: (() => void) | undefined;
@@ -194,15 +230,45 @@ export function createNoteStoreSync({
   let savePending = false;
   let saveFailing = false;
 
+  /** Snapshot owned records synchronously so a later reload cannot overwrite their original lines. */
+  const captureOwnedRecords = () => {
+    const selected = selectReviewNoteRecords(reviewStore.getSnapshot(), {
+      include: owns,
+      recorded,
+    });
+    for (const record of selected) recorded.set(record.note.id, record);
+    return selected;
+  };
+
   /** Save the owned set, then once more if changes arrived meanwhile. */
   const runSaves = async () => {
     do {
       savePending = false;
-      const selected = selectReviewNoteRecords(reviewStore.getSnapshot(), {
-        include: owns,
-        recorded,
-      });
-      for (const record of selected) recorded.set(record.note.id, record);
+      let selected = captureOwnedRecords();
+      if (readRevision) {
+        const needsRevision = selected.filter(
+          (record) => !record.recordedRevision && !revisionAttempted.has(record.note.id),
+        );
+        if (needsRevision.length > 0) {
+          for (const record of needsRevision) revisionAttempted.add(record.note.id);
+          let head: ReviewNoteRevision | undefined;
+          try {
+            head = await readRevision();
+          } catch {
+            head = undefined;
+          }
+          if (head) {
+            for (const record of needsRevision) {
+              const latest = recorded.get(record.note.id);
+              if (latest && !latest.recordedRevision) {
+                recorded.set(record.note.id, { ...latest, recordedRevision: head });
+              }
+            }
+          }
+          // Re-read after the async revision lookup so any note edits made meanwhile are included.
+          selected = captureOwnedRecords();
+        }
+      }
       const records: ExtensionStoredReviewNoteRecord[] = selected.map((record) =>
         structuredClone(record),
       );
@@ -268,6 +334,7 @@ export function createNoteStoreSync({
     for (const record of records) {
       loadedIds.add(record.note.id);
       recorded.set(record.note.id, record);
+      revisionAttempted.add(record.note.id);
     }
     const restored = restoreReviewNoteRecords(reviewStore.getSnapshot(), records);
     if (restored.length > 0) reviewStore.dispatch({ type: "notes/restore", notes: restored });
@@ -277,6 +344,7 @@ export function createNoteStoreSync({
       const next = reviewStore.getSnapshot();
       if (next.liveNotes === seen.liveNotes && next.userNotes === seen.userNotes) return;
       seen = next;
+      captureOwnedRecords();
       requestSave();
     });
   })();
@@ -285,6 +353,20 @@ export function createNoteStoreSync({
     loaded,
     async flush() {
       while (saving) await saving;
+    },
+    recordedRecord(noteId) {
+      const existing = recorded.get(noteId);
+      if (existing) {
+        const live = selectStoredReviewNotes(reviewStore.getSnapshot()).find(
+          ({ note }) => note.id === noteId,
+        );
+        return structuredClone(live ? { ...existing, note: live.note } : existing);
+      }
+      const selected = selectReviewNoteRecords(reviewStore.getSnapshot(), {
+        include: (id) => id === noteId,
+        recorded,
+      });
+      return selected[0] ? structuredClone(selected[0]) : undefined;
     },
     dispose() {
       disposed = true;

@@ -16,10 +16,11 @@
 import { randomUUID } from "node:crypto";
 import { access, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type {
   ExtensionFactory,
   ExtensionNoteStore,
+  ExtensionReviewNoteRevision,
   ExtensionReviewNoteStoreTarget,
   ExtensionStoredReviewNoteRecord,
 } from "../../../extension-api/types";
@@ -56,6 +57,23 @@ function isMissing(error: unknown) {
   return (error as { code?: unknown } | null)?.code === "ENOENT";
 }
 
+/** Write one private JSON file atomically through a temporary sibling file and rename. */
+async function writePrivateJsonFile(path: string, data: unknown) {
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  const temporary = `${path}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, `${JSON.stringify(data, null, 2)}\n`, {
+      encoding: "utf8",
+      mode: 0o600,
+      flag: "wx",
+    });
+    await rename(temporary, path);
+  } catch (error) {
+    await rm(temporary, { force: true });
+    throw error;
+  }
+}
+
 /** Create the file-backed store that keeps saved reviews in `directory`. */
 export function createFileNoteStore(directory: string): ExtensionNoteStore {
   return {
@@ -81,20 +99,8 @@ export function createFileNoteStore(directory: string): ExtensionNoteStore {
         await rm(path, { force: true });
         return;
       }
-      await mkdir(directory, { recursive: true, mode: 0o700 });
       const file: SavedReviewNotesFile = { version: NOTE_FILE_VERSION, target, records };
-      const temporary = `${path}.${randomUUID()}.tmp`;
-      try {
-        await writeFile(temporary, `${JSON.stringify(file, null, 2)}\n`, {
-          encoding: "utf8",
-          mode: 0o600,
-          flag: "wx",
-        });
-        await rename(temporary, path);
-      } catch (error) {
-        await rm(temporary, { force: true });
-        throw error;
-      }
+      await writePrivateJsonFile(path, file);
     },
   };
 }
@@ -266,4 +272,141 @@ export async function removeGoneSavedReviews(
     if (await removeSavedReview(directory, review.key)) removed.push(review.key);
   }
   return removed.sort();
+}
+
+/** Format version of the archived-notes file. */
+const ARCHIVE_FILE_VERSION = 1;
+
+/** One archived stale note, with its saved record, source review, and attributed commit. */
+export interface ArchivedReviewNote {
+  readonly record: ExtensionStoredReviewNoteRecord;
+  /** ISO 8601 timestamp when the note was archived. */
+  readonly archivedAt: string;
+  /** Review target the note came from when archived. */
+  readonly sourceTarget: ExtensionReviewNoteStoreTarget;
+  /** Commit the note belongs to, when one could be resolved from the review or VCS history. */
+  readonly commit?: ExtensionReviewNoteRevision;
+}
+
+/** Contents of `<notes-dir>/archive/notes.json`. */
+export interface ArchivedNotesFile {
+  readonly version: typeof ARCHIVE_FILE_VERSION;
+  readonly entries: readonly ArchivedReviewNote[];
+}
+
+/** Filters accepted when listing archived notes. */
+export interface ArchiveListFilter {
+  /** Match notes written on this repository-relative file path. */
+  file?: string;
+  /** Match notes whose attributed commit revisionId or logicalId starts with this prefix. */
+  commit?: string;
+}
+
+/**
+ * Path of the built-in archive file. Lives under an `archive/` subdirectory so saved-review
+ * listing, clearing, and pruning — which inspect only top-level `.json` files — never touch it.
+ */
+export function archiveFilePath(directory: string) {
+  return join(directory, "archive", "notes.json");
+}
+
+/** Normalize a repository-relative path for filter comparison. */
+function normalizeArchiveFilterPath(path: string) {
+  return path.replace(/\\/g, "/").replace(/^(?:\.\/)+/, "");
+}
+
+/** Read all archived entries from disk; returns an empty list when no archive file exists yet. */
+async function readArchiveEntries(directory: string): Promise<ArchivedReviewNote[]> {
+  const path = archiveFilePath(directory);
+  let text: string;
+  try {
+    text = await readFile(path, "utf8");
+  } catch (error) {
+    if (isMissing(error)) return [];
+    throw error;
+  }
+  const parsed = JSON.parse(text) as Partial<ArchivedNotesFile>;
+  if (parsed.version !== ARCHIVE_FILE_VERSION || !Array.isArray(parsed.entries)) {
+    throw new Error(`${path} is not a saved note archive file.`);
+  }
+  return [...parsed.entries];
+}
+
+/**
+ * Append archived notes atomically to the built-in archive file.
+ *
+ * Deduplicates by `record.note.id`, replacing an earlier entry with the same id so a retried
+ * archive write never creates duplicates.
+ */
+export async function appendArchivedNotes(
+  directory: string,
+  entries: readonly ArchivedReviewNote[],
+): Promise<void> {
+  if (entries.length === 0) return;
+  const existing = await readArchiveEntries(directory);
+  const byId = new Map<string, ArchivedReviewNote>(
+    existing.map((entry) => [entry.record.note.id, entry] as const),
+  );
+  for (const entry of entries) byId.set(entry.record.note.id, entry);
+  const file: ArchivedNotesFile = {
+    version: ARCHIVE_FILE_VERSION,
+    entries: [...byId.values()],
+  };
+  await writePrivateJsonFile(archiveFilePath(directory), file);
+}
+
+/** List archived notes, newest archived first, optionally filtered by file or commit prefix. */
+export async function listArchivedNotes(
+  directory: string,
+  filter: ArchiveListFilter = {},
+): Promise<ArchivedReviewNote[]> {
+  const entries = await readArchiveEntries(directory);
+  const fileFilter = filter.file ? normalizeArchiveFilterPath(filter.file) : undefined;
+  const commitFilter = filter.commit ? filter.commit.trim().toLowerCase() : undefined;
+
+  return entries
+    .filter((entry) => {
+      if (fileFilter && normalizeArchiveFilterPath(entry.record.filePath) !== fileFilter) {
+        return false;
+      }
+      if (commitFilter) {
+        const rev = entry.commit?.revisionId.toLowerCase();
+        const logical = entry.commit?.logicalId?.toLowerCase();
+        if (!rev?.startsWith(commitFilter) && !logical?.startsWith(commitFilter)) return false;
+      }
+      return true;
+    })
+    .sort((left, right) => right.archivedAt.localeCompare(left.archivedAt));
+}
+
+/**
+ * Host-attached archive capabilities for one active built-in note store instance.
+ *
+ * Prepared and committed in two steps so the command can verify the review has not reloaded
+ * during async VCS commit resolution before anything is written to disk.
+ */
+export interface BuiltInNoteArchiver {
+  /** Resolve commits and assemble archive entries for the given stale note ids. */
+  prepareArchive(noteIds: readonly string[]): Promise<readonly ArchivedReviewNote[]>;
+  /** Persist the prepared entries atomically to the built-in archive file. */
+  commitArchive(entries: readonly ArchivedReviewNote[]): Promise<void>;
+}
+
+/** Internal host-to-bundled-extension handoff keyed by the active built-in store instance. */
+const builtInArchivers = new WeakMap<ExtensionNoteStore, BuiltInNoteArchiver>();
+
+/** Attach a host archiver to one built-in store instance; returns a cleanup that detaches it. */
+export function attachBuiltInNoteArchiver(
+  store: ExtensionNoteStore,
+  archiver: BuiltInNoteArchiver,
+): () => void {
+  builtInArchivers.set(store, archiver);
+  return () => {
+    if (builtInArchivers.get(store) === archiver) builtInArchivers.delete(store);
+  };
+}
+
+/** Return the active host archiver for one built-in store instance, if saving is on with it. */
+export function getBuiltInNoteArchiver(store: ExtensionNoteStore): BuiltInNoteArchiver | undefined {
+  return builtInArchivers.get(store);
 }

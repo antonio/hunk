@@ -101,6 +101,7 @@ Manage what was saved from the shell:
 
 ```bash
 hunk notes list                     # each saved review, its note count, and when it last changed
+hunk notes archive                  # list archived stale notes, newest first (filter with --file / --commit)
 hunk notes clear                    # forget the review plain `hunk diff` shows here
 hunk notes clear show HEAD          # forget the review another command shows
 hunk notes clear --key <key>        # forget one review from `hunk notes list`
@@ -112,6 +113,8 @@ hunk notes prune --older-than 30d   # forget reviews unchanged for 30 days
 A Hunk window still open on a cleared review saves its notes again on their next change.
 
 Saved notes also go away on their own once what they were about is gone. Each time a review opens with saving on, Hunk forgets the saved reviews whose worktree or clone was removed, whose patch or compared files were deleted, or — in the repository being opened — whose commit no branch, tag, bookmark, or head reaches any more, in Git and Jujutsu alike. Removing a branch's worktree therefore retires its notes, and notes on a branch that still exists are never pruned however old they are.
+
+A note goes stale when the lines it was written about change: a reload changed its file, or a saved note's line text changed by the time it came back. With saving turned on, choose **Agent → Archive stale notes…** to move stale notes out of the open review and into the archive instead of deleting them. Hunk confirms the count, resolves the commit each stale note belongs to through the repository's VCS provider (Git and Jujutsu alike, including Jujutsu change IDs), writes the archive atomically, and removes the notes from the live review, replies before the notes they answer. A stale note that still has a reply blocking removal stays in the review, and Hunk says so. List or filter archived notes from the shell with `hunk notes archive [--file <path>] [--commit <rev>] [--json]`.
 
 An extension can keep notes somewhere else instead, with [`hunk.registerNoteStore`](/docs/extend/extension-api/); its store replaces the built-in one, whatever `save_notes` says.
 
