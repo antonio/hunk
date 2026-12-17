@@ -2023,6 +2023,8 @@ export interface ExtensionReviewSnapshotFile {
   readonly contentIdentity: string;
   readonly sourceIdentity?: string;
   readonly sourceAttested?: boolean;
+  /** True when the reviewer marked this file viewed at its current content identity. */
+  readonly viewed: boolean;
 }
 
 /** The one source line a saved review-note anchor prefers. */
@@ -2270,8 +2272,24 @@ export interface ExtensionNoteStore {
   ): Promise<void>;
 }
 
+/** What `ctx.review.setFileViewed` returns: success with change flag, or a structured refusal. */
+export type ExtensionReviewViewedWriteResult =
+  | { readonly ok: true; readonly changed: boolean }
+  | {
+      readonly ok: false;
+      readonly code: "unavailable" | "file-not-found" | "invalid-input";
+      readonly message: string;
+    };
+
+/** Mark or unmark reviewed files as viewed on the live review. */
+export interface ExtensionReviewViewedControls {
+  /** Mark or unmark one reviewed file as viewed at its current content identity. */
+  setFileViewed(fileKey: string, viewed: boolean): ExtensionReviewViewedWriteResult;
+}
+
 /** Read the authoritative review while one extension command retains authority. */
-export interface ExtensionReviewControls extends ExtensionReviewPresentationControls {
+export interface ExtensionReviewControls
+  extends ExtensionReviewPresentationControls, ExtensionReviewViewedControls {
   /**
    * Capture the current immutable review state, or return null after a reload or host teardown.
    * Call again before irreversible asynchronous work and compare generation plus stateRevision.
@@ -2290,8 +2308,11 @@ export type ExtensionReviewReloadResult =
       readonly detail: string;
     };
 
-/** Review controls lifecycle and bus handlers receive: reload requests and note writes. */
-export interface ExtensionEventReviewControls extends ExtensionReviewReloadControls {
+/** Review controls lifecycle and bus handlers receive: snapshots, viewed marks, reloads, and note writes. */
+export interface ExtensionEventReviewControls
+  extends ExtensionReviewReloadControls, ExtensionReviewViewedControls {
+  /** Capture the current immutable review state, or return null after a reload or host teardown. */
+  snapshot(): ExtensionReviewSnapshot | null;
   /** Write notes on the live review. */
   readonly notes: ExtensionReviewNoteControls;
 }
@@ -2725,6 +2746,9 @@ export interface ExtensionReviewNote {
 /** How one saved ReviewStore note changed, as reported by `note_changed`. */
 export type ExtensionNoteChangeKind = "created" | "updated" | "removed";
 
+/** Who initiated a viewed-file change reported by `file_viewed_changed`. */
+export type ExtensionViewedChangeOrigin = "user" | "extension";
+
 export interface ExtensionEventPayloads {
   startup: { cwd: string };
   changeset_loaded: { changeset: ExtensionChangeset };
@@ -2777,6 +2801,20 @@ export interface ExtensionEventPayloads {
    * `session_reload` plus `ctx.review.snapshot()` cover that.
    */
   note_changed: { kind: ExtensionNoteChangeKind; note: ExtensionReviewSnapshotNote };
+  /**
+   * A reviewed file's viewed mark changed through the UI or an extension.
+   *
+   * `origin` is `"user"` when toggled from the terminal or browser UI, and `"extension"` when
+   * set through `ctx.review.setFileViewed`. Reloads that drop stale marks do not emit this
+   * event; `session_reload` plus `ctx.review.snapshot()` cover that.
+   */
+  file_viewed_changed: {
+    readonly fileKey: string;
+    readonly filePath: string;
+    readonly contentIdentity: string;
+    readonly viewed: boolean;
+    readonly origin: ExtensionViewedChangeOrigin;
+  };
   session_reload: { changeset: ExtensionChangeset; reason: SessionReloadReason };
   shutdown: Record<string, never>;
 }

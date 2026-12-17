@@ -227,6 +227,8 @@ describe("extension event dispatch", () => {
         },
         statusLine: { set: () => {}, clear: () => {} },
         review: {
+          snapshot: () => null,
+          setFileViewed: () => ({ ok: false, code: "unavailable", message: "unavailable" }),
           requestReload: async () => ({ ok: true }),
           notes: createExtensionReviewNoteControls({
             isLive: () => false,

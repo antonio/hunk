@@ -23,12 +23,16 @@ import type {
   ExtensionReviewPresentationControls,
   ExtensionReviewPresentationScope,
   ExtensionReviewSelection,
+  ExtensionReviewSnapshot,
+  ExtensionReviewViewedControls,
 } from "../../extension-api/types";
 import { toReadOnlyFileViews } from "../../extensions/events";
+import { HUNK_VENDOR_EXTENSION_ID } from "../../extensions/extensionIds";
 import {
   createExtensionReviewNoteControls,
   type ExtensionNoteWriteReview,
 } from "../../extensions/reviewNotes";
+import { createExtensionReviewViewedControls } from "../../extensions/reviewViewed";
 import { buildExtensionReviewSnapshot } from "../../extensions/reviewSnapshot";
 import type { ExtensionLoadResult } from "../../extensions/types";
 import type { RevealedLineResult } from "./useTerminalReview";
@@ -58,6 +62,10 @@ export interface ExtensionRuntimeBridge {
   createReviewControls: (extensionId: string) => ExtensionReviewControls;
   /** Mint note-write controls owned by the current review generation. */
   createNoteControls: () => ExtensionReviewNoteControls;
+  /** Mint viewed-file write controls owned by the current review generation. */
+  createViewedControls: (extensionId?: string) => ExtensionReviewViewedControls;
+  /** Read an authoritative snapshot of the current review generation, or null if unavailable. */
+  readReviewSnapshot: () => ExtensionReviewSnapshot | null;
   /** Mint transient presentation controls owned by one extension and generation. */
   createPresentationControls: (extensionId: string) => ExtensionReviewPresentationControls;
   /** Read public file views for the latest committed review. */
@@ -104,6 +112,7 @@ export function useExtensionRuntimeBridge({
   getLayout,
   reviewGeneration,
   reviewProducer,
+  onExtensionViewedChange,
   createPresentationControls = () => ({
     setPresentationScope: () => false,
     clearPresentationScope: () => undefined,
@@ -116,6 +125,7 @@ export function useExtensionRuntimeBridge({
   getLayout: () => ExtensionCanonicalResolvedLayout;
   reviewGeneration: AppBootstrap;
   reviewProducer?: ReviewSnapshotProducer;
+  onExtensionViewedChange?: (change: { fileKey: string; viewed: boolean }) => void;
   createPresentationControls?: (extensionId: string) => ExtensionReviewPresentationControls;
 }): ExtensionRuntimeBridge {
   const appAliveRef = useRef(false);
@@ -179,13 +189,20 @@ export function useExtensionRuntimeBridge({
 
   // Review controls also expire when the mounted review generation changes.
   const createReviewCapabilityLease = useCallback(
-    () =>
-      createExtensionCapabilityLease({
+    (extensionId?: string) => {
+      if (extensionId === HUNK_VENDOR_EXTENSION_ID && extensions?.registry === undefined) {
+        return Object.freeze({
+          isLive: () =>
+            appAliveRef.current && activeReviewGenerationRef.current === reviewGeneration,
+        });
+      }
+      return createExtensionCapabilityLease({
         owningRegistry: extensions?.registry,
         getActiveRegistry: () => activeRegistryRef.current,
         isAppAlive: () => appAliveRef.current,
         isReviewCurrent: () => activeReviewGenerationRef.current === reviewGeneration,
-      }),
+      });
+    },
     [extensions?.registry, reviewGeneration],
   );
 
@@ -245,18 +262,41 @@ export function useExtensionRuntimeBridge({
     });
   }, [createReviewCapabilityLease, reviewProducer]);
 
+  // Write viewed marks only while the captured review generation is still current.
+  // Bundled Hunk UI commands represent direct user interactions (`origin: "user"`), while
+  // third-party extension writes are attributed to `"extension"` so sync loops stay silent.
+  const createViewedControls = useCallback(
+    (extensionId?: string) => {
+      const lease = createReviewCapabilityLease(extensionId);
+      const recordChange =
+        extensionId === HUNK_VENDOR_EXTENSION_ID ? undefined : onExtensionViewedChange;
+      return createExtensionReviewViewedControls({
+        isLive: lease.isLive,
+        getReview: () => reviewProducer,
+        onExtensionChange: recordChange,
+      });
+    },
+    [createReviewCapabilityLease, onExtensionViewedChange, reviewProducer],
+  );
+
+  const readReviewSnapshot = useCallback(() => {
+    const positioned = reviewProducer?.getPositionedReviewState();
+    if (!positioned) return null;
+    return buildExtensionReviewSnapshot(positioned.generation, positioned.state);
+  }, [reviewProducer]);
+
   // Read snapshots only while the captured review generation is still current.
   const createReviewControls = useCallback(
     (extensionId: string) => {
-      const lease = createReviewCapabilityLease();
+      const lease = createReviewCapabilityLease(extensionId);
       const presentation = createPresentationControls(extensionId);
+      const viewed = createViewedControls(extensionId);
       return Object.freeze({
         notes: createNoteControls(),
+        setFileViewed: viewed.setFileViewed,
         snapshot() {
           if (!lease.isLive()) return null;
-          const positioned = reviewProducer?.getPositionedReviewState();
-          if (!positioned) return null;
-          return buildExtensionReviewSnapshot(positioned.generation, positioned.state);
+          return readReviewSnapshot();
         },
         setPresentationScope(scope: ExtensionReviewPresentationScope) {
           return lease.isLive() && presentation.setPresentationScope(scope);
@@ -266,7 +306,13 @@ export function useExtensionRuntimeBridge({
         },
       });
     },
-    [createNoteControls, createPresentationControls, createReviewCapabilityLease, reviewProducer],
+    [
+      createNoteControls,
+      createPresentationControls,
+      createReviewCapabilityLease,
+      createViewedControls,
+      readReviewSnapshot,
+    ],
   );
 
   // Publish App-owned commands and navigation only after their render commits.
@@ -284,6 +330,8 @@ export function useExtensionRuntimeBridge({
     createNavigation,
     createReviewControls,
     createNoteControls,
+    createViewedControls,
+    readReviewSnapshot,
     createPresentationControls,
     getCommittedFileViews,
     getRenderFileViews,

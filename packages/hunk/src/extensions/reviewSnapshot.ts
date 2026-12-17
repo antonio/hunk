@@ -5,7 +5,7 @@
  * it never re-derives placement or freezes objects owned by ReviewStore. Complete saved-note
  * ordering comes from the shared selector, including stale and orphaned entries.
  */
-import { selectStoredReviewNotes } from "../core/review/selectors";
+import { selectIsReviewFileViewed, selectStoredReviewNotes } from "../core/review/selectors";
 import type { ReviewStoredNote, ReviewState } from "../core/review/state";
 import type {
   ExtensionEventPayloads,
@@ -13,6 +13,7 @@ import type {
   ExtensionReviewSnapshotFile,
   ExtensionReviewSnapshotNote,
   ExtensionReviewSnapshotNoteAnchor,
+  ExtensionViewedChangeOrigin,
 } from "../extension-api/types";
 
 /** Copy one optional inclusive line range into a frozen public tuple. */
@@ -103,7 +104,10 @@ export function projectExtensionReviewNote(entry: ReviewStoredNote): ExtensionRe
 }
 
 /** Copy one semantic file address and exporter-relevant status into the public contract. */
-function projectFile(file: ReviewState["document"]["files"][number]): ExtensionReviewSnapshotFile {
+function projectFile(
+  state: Pick<ReviewState, "document" | "viewedFiles">,
+  file: ReviewState["document"]["files"][number],
+): ExtensionReviewSnapshotFile {
   return Object.freeze({
     fileKey: file.key,
     runtimeId: file.runtimeId,
@@ -115,7 +119,44 @@ function projectFile(file: ReviewState["document"]["files"][number]): ExtensionR
     contentIdentity: file.contentIdentity,
     ...(file.sourceIdentity !== undefined ? { sourceIdentity: file.sourceIdentity } : {}),
     ...(file.sourceAttested !== undefined ? { sourceAttested: file.sourceAttested } : {}),
+    viewed: selectIsReviewFileViewed(state, file.key),
   });
+}
+
+/** Project every reviewed file into the public snapshot shape, in review order. */
+export function projectExtensionReviewFiles(
+  state: Pick<ReviewState, "document" | "viewedFiles">,
+): readonly ExtensionReviewSnapshotFile[] {
+  return Object.freeze(state.document.files.map((file) => projectFile(state, file)));
+}
+
+/**
+ * Diff two snapshot file lists into `file_viewed_changed` events for files whose viewed state
+ * changed within the same content identity.
+ */
+export function diffExtensionReviewViewedFiles(
+  previous: readonly ExtensionReviewSnapshotFile[],
+  next: readonly ExtensionReviewSnapshotFile[],
+  resolveOrigin: (fileKey: string, viewed: boolean) => ExtensionViewedChangeOrigin = () => "user",
+): Array<ExtensionEventPayloads["file_viewed_changed"]> {
+  const previousByKey = new Map(previous.map((file) => [file.fileKey, file] as const));
+  const changes: Array<ExtensionEventPayloads["file_viewed_changed"]> = [];
+
+  for (const file of next) {
+    const prior = previousByKey.get(file.fileKey);
+    if (!prior || prior.contentIdentity !== file.contentIdentity || prior.viewed === file.viewed) {
+      continue;
+    }
+    changes.push({
+      fileKey: file.fileKey,
+      filePath: file.path,
+      contentIdentity: file.contentIdentity,
+      viewed: file.viewed,
+      origin: resolveOrigin(file.fileKey, file.viewed),
+    });
+  }
+
+  return changes;
 }
 
 /** Build one deeply immutable extension snapshot from the current authoritative state. */
@@ -126,7 +167,7 @@ export function buildExtensionReviewSnapshot(
   return Object.freeze({
     generation,
     stateRevision: state.stateRevision,
-    files: Object.freeze(state.document.files.map(projectFile)),
+    files: projectExtensionReviewFiles(state),
     notes: projectExtensionReviewNotes(state),
   });
 }

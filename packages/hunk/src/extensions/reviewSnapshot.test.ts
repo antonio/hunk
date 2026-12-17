@@ -6,6 +6,8 @@ import {
 import {
   buildExtensionReviewSnapshot,
   diffExtensionReviewNotes,
+  diffExtensionReviewViewedFiles,
+  projectExtensionReviewFiles,
   projectExtensionReviewNotes,
 } from "./reviewSnapshot";
 
@@ -93,6 +95,7 @@ describe("buildExtensionReviewSnapshot", () => {
           contentIdentity: "sha256:alpha",
           sourceIdentity: "git:alpha",
           sourceAttested: true,
+          viewed: false,
         },
       ],
       notes: [
@@ -201,6 +204,47 @@ describe("diffExtensionReviewNotes", () => {
       { kind: "removed", note: previous[2]! },
       { kind: "updated", note: next[1]! },
       { kind: "created", note: next[2]! },
+    ]);
+  });
+});
+
+describe("diffExtensionReviewViewedFiles", () => {
+  // Diffing two file lists emits file_viewed_changed only for files whose viewed flag changed
+  // under the same contentIdentity, attaching the origin resolver's result: passes on exact diff.
+  test("reports viewed-state flips within one content identity with their resolved origin", () => {
+    const base = createTestReviewState([
+      { key: "alpha", path: "src/alpha.ts", contentIdentity: "sha:a1" },
+      { key: "beta", path: "src/beta.ts", contentIdentity: "sha:b1" },
+    ]);
+    const marked = {
+      ...base,
+      viewedFiles: {
+        alpha: { contentIdentity: "sha:a1" },
+      },
+    };
+    const previous = projectExtensionReviewFiles(base);
+    const next = projectExtensionReviewFiles(marked);
+
+    expect(previous.map((file) => [file.fileKey, file.viewed])).toEqual([
+      ["alpha", false],
+      ["beta", false],
+    ]);
+    expect(next.map((file) => [file.fileKey, file.viewed])).toEqual([
+      ["alpha", true],
+      ["beta", false],
+    ]);
+    expect(
+      diffExtensionReviewViewedFiles(previous, next, (fileKey) =>
+        fileKey === "alpha" ? "extension" : "user",
+      ),
+    ).toEqual([
+      {
+        fileKey: "alpha",
+        filePath: "src/alpha.ts",
+        contentIdentity: "sha:a1",
+        viewed: true,
+        origin: "extension",
+      },
     ]);
   });
 });
