@@ -44,6 +44,7 @@ interface DiffSectionProps {
   visibleHunkIndexes?: ReadonlySet<number>;
   wrapLines: boolean;
   showHeader: boolean;
+  viewed?: boolean;
   separatorHeight: number;
   theme: AppTheme;
   visibleAgentNotes: VisibleAgentNote[];
@@ -58,6 +59,7 @@ interface DiffSectionProps {
   onStartUserNoteAtHunk?: (hunkIndex: number, target?: UserNoteLineTarget) => void;
   onRowPlanChange?: (rowPlan: DiffSectionRowPlan, highlighted: boolean) => void;
   onSelect: () => void;
+  onToggleViewed?: () => void;
   onToggleGap: (gapKey: string) => void;
 }
 
@@ -86,6 +88,7 @@ function DiffSectionComponent({
   visibleHunkIndexes,
   wrapLines,
   showHeader,
+  viewed = false,
   separatorHeight,
   theme,
   visibleAgentNotes,
@@ -100,6 +103,7 @@ function DiffSectionComponent({
   onStartUserNoteAtHunk,
   onRowPlanChange,
   onSelect,
+  onToggleViewed,
   onToggleGap,
 }: DiffSectionProps) {
   return (
@@ -152,11 +156,13 @@ function DiffSectionComponent({
           headerLabelWidth={headerLabelWidth}
           headerStatsWidth={headerStatsWidth}
           theme={theme}
+          viewed={viewed}
           onSelect={onSelect}
+          onToggleViewed={onToggleViewed}
         />
       ) : null}
 
-      {fileView ? (
+      {viewed ? null : fileView ? (
         <FileView
           file={file}
           fileView={fileView}
@@ -249,6 +255,7 @@ export const DiffSection = memo(DiffSectionComponent, (previous, next) => {
     previous.visibleHunkIndexes === next.visibleHunkIndexes &&
     previous.wrapLines === next.wrapLines &&
     previous.showHeader === next.showHeader &&
+    previous.viewed === next.viewed &&
     previous.separatorHeight === next.separatorHeight &&
     previous.hoverActive === next.hoverActive &&
     previous.hoverClearSignal === next.hoverClearSignal &&

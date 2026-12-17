@@ -15,7 +15,6 @@ import {
   toggleCollapsedReviewDirectoryPath,
   type ReviewSidebarBadgeTexts,
   type ReviewSidebarDirectoryEntry,
-  type ReviewSidebarEntry,
   type ReviewSidebarFileEntry,
   type ReviewSidebarGroupEntry,
 } from "../../core/review/fileLabels";
@@ -30,10 +29,10 @@ import { formatTerminalPath } from "../../lib/terminalText";
  * type, and merging live annotations into the file list.
  */
 
-export type FileListEntry = ReviewSidebarFileEntry;
+export type FileListEntry = ReviewSidebarFileEntry & { viewed?: boolean };
 export type FileGroupEntry = ReviewSidebarGroupEntry;
 export type FileDirectoryEntry = ReviewSidebarDirectoryEntry;
-export type SidebarEntry = ReviewSidebarEntry;
+export type SidebarEntry = FileListEntry | FileGroupEntry | FileDirectoryEntry;
 
 /**
  * The slice of one reviewed file the sidebar needs to build its entries.
@@ -51,6 +50,7 @@ export interface SidebarFileSource {
   stats: { additions: number; deletions: number };
   statsTruncated?: boolean;
   isUntracked?: boolean;
+  viewed?: boolean;
   agent?: { annotations: readonly unknown[] } | null;
   changeType?: FileDiffMetadata["type"];
   metadata?: unknown;
@@ -120,6 +120,7 @@ function buildSidebarFileEntry(file: SidebarFileSource, depth: number): FileList
     deletionsText: formatReviewSidebarStat("-", file.stats.deletions),
     changeType: file.changeType ?? readMetadataChangeType(file.metadata) ?? "change",
     isUntracked: file.isUntracked ?? false,
+    ...(file.viewed ? { viewed: true } : {}),
   };
 }
 
@@ -129,7 +130,7 @@ export function buildFlatSidebarEntries(files: readonly SidebarFileSource[]): Si
     files,
     pathOf: (file) => terminalPath(file.path),
     entryOf: buildSidebarFileEntry,
-  });
+  }) as SidebarEntry[];
 }
 
 /** Return the stable logical paths for every directory containing one review path. */
@@ -143,7 +144,7 @@ export function buildTreeSidebarEntries(files: readonly SidebarFileSource[]): Si
     files,
     pathOf: (file) => terminalPath(file.path),
     entryOf: buildSidebarFileEntry,
-  });
+  }) as SidebarEntry[];
 }
 
 /** Expand the named ancestors while preserving unrelated collapsed directory paths. */

@@ -2,6 +2,7 @@ import { describe, expect, spyOn, test } from "bun:test";
 import { SourceTextTooLargeError } from "../../core/changeset/fileSource";
 import type { DiffFile } from "../../core/changeset/model";
 import { MAX_REVIEW_NOTES } from "../../core/review/noteSize";
+import { selectIsReviewFileViewed } from "../../core/review/selectors";
 import { STML_REFERENCE_WIDTH } from "../../core/stml/layout";
 import {
   createTestDeferred,
@@ -528,5 +529,38 @@ describe("ReviewSessionHost selection repair", () => {
     host.setFilter("alpha");
     host.repairSelection();
     expect(host.getSelection()).toEqual({ fileId: "beta", hunkIndex: 1 });
+  });
+});
+
+describe("ReviewSessionHost viewed files", () => {
+  // Marking and toggling a file viewed updates ReviewStore.viewedFiles at its current content
+  // identity and returns false for unknown file ids: passes when set/toggle round-trip cleanly.
+  test("sets, toggles, and clears viewed state through the shared files/set-viewed intent", () => {
+    const host = createTestHost([createTestNumberedFile(), createTestTwoHunkFile()]);
+    const alphaKey = host.fileKeyFor("alpha")!;
+
+    expect(selectIsReviewFileViewed(host.getSnapshot(), alphaKey)).toBe(false);
+    expect(host.setFileViewed("missing", true)).toBe(false);
+
+    expect(host.setFileViewed("alpha", true)).toBe(true);
+    expect(selectIsReviewFileViewed(host.getSnapshot(), alphaKey)).toBe(true);
+
+    expect(host.toggleFileViewed("alpha")).toBe(true);
+    expect(selectIsReviewFileViewed(host.getSnapshot(), alphaKey)).toBe(false);
+
+    expect(host.toggleFileViewed("alpha")).toBe(true);
+    expect(selectIsReviewFileViewed(host.getSnapshot(), alphaKey)).toBe(true);
+  });
+
+  // Replacing a viewed file with changed content drops its viewed mark: passes when
+  // selectIsReviewFileViewed returns false after replaceFiles changes the file's diff.
+  test("clears a file's viewed mark when a reload changes its content", () => {
+    const host = createTestHost([createTestNumberedFile({ changedValue: 800 })]);
+    const alphaKey = host.fileKeyFor("alpha")!;
+    host.setFileViewed("alpha", true);
+    expect(selectIsReviewFileViewed(host.getSnapshot(), alphaKey)).toBe(true);
+
+    host.replaceFiles([createTestNumberedFile({ changedValue: 900 })]);
+    expect(selectIsReviewFileViewed(host.getSnapshot(), alphaKey)).toBe(false);
   });
 });

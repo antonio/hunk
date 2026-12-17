@@ -4,6 +4,7 @@ import {
   buildFileSectionLayouts,
   collectIntersectingFileSectionIds,
   findFileSectionAtOffset,
+  findHeaderOwningFileSection,
   type FileSectionLayout,
 } from "./fileSectionLayout";
 
@@ -99,5 +100,15 @@ describe("fileSectionLayout helpers", () => {
     expect(gap3[1]?.headerTop).toBe(8);
     expect(gap3[1]?.bodyTop).toBe(9);
     expect(gap3[1]?.sectionBottom).toBe(13);
+  });
+
+  // A folded first file (bodyHeight 0) still owns the pinned header at scrollTop 0 even with
+  // fileGap 0: passes when findHeaderOwningFileSection returns section 0 at 0 and section 1 past 0.
+  test("findHeaderOwningFileSection keeps a folded first file at scrollTop 0 even with fileGap 0", () => {
+    const files = [{ id: "a" }, { id: "b" }] as DiffFile[];
+    const gap0 = buildFileSectionLayouts(files, [0, 4], undefined, 0);
+
+    expect(findHeaderOwningFileSection(gap0, 0)?.fileId).toBe("a");
+    expect(findHeaderOwningFileSection(gap0, 1)?.fileId).toBe("b");
   });
 });

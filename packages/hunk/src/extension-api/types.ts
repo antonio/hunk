@@ -202,6 +202,8 @@ export interface ExtensionDiffFile {
   isUntracked?: boolean;
   isBinary?: boolean;
   isTooLarge?: boolean;
+  /** True when the reviewer marked this file viewed at its current content identity. */
+  viewed?: boolean;
 }
 
 /** One reviewed changeset, as extensions see it. */
