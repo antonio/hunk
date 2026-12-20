@@ -244,16 +244,21 @@ export function toReadOnlyDeepView<T>(value: T): T {
  * value already on the file (say, spread through a transform) is replaced
  * rather than trusted.
  */
-export function toReadOnlyFileViews(files: readonly ExtensionDiffFile[]): ExtensionDiffFile[] {
+export function toReadOnlyFileViews(
+  files: readonly ExtensionDiffFile[],
+  viewedFileIds?: ReadonlySet<string>,
+): ExtensionDiffFile[] {
   const frozenFiles = files.map((file) => {
     if (file === null || typeof file !== "object") {
       return file;
     }
 
     const changeType = file.changeType ?? readMetadataChangeType(file.metadata);
+    const viewed = viewedFileIds ? viewedFileIds.has(file.id) : file.viewed === true;
     return Object.freeze({
       ...file,
       ...(changeType ? { changeType } : {}),
+      ...(viewed ? { viewed: true } : {}),
       hunks: readMetadataHunkSummaries(file.metadata),
       metadata: toReadOnlyDeepView(file.metadata),
       stats: toReadOnlyDeepView(file.stats),

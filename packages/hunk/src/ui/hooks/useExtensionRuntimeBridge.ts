@@ -107,6 +107,7 @@ const unavailableNavigation: ExtensionRuntimeNavigationBindings = {
 export function useExtensionRuntimeBridge({
   extensions,
   files,
+  viewedFileIds,
   getActiveLineCursor,
   getSelection,
   getLayout,
@@ -120,6 +121,7 @@ export function useExtensionRuntimeBridge({
 }: {
   extensions?: ExtensionLoadResult;
   files: readonly DiffFile[];
+  viewedFileIds?: ReadonlySet<string>;
   getActiveLineCursor: SelectionInputs["getActiveLineCursor"];
   getSelection: SelectionInputs["getSelection"];
   getLayout: () => ExtensionCanonicalResolvedLayout;
@@ -137,22 +139,27 @@ export function useExtensionRuntimeBridge({
     getSelection,
     getActiveLineCursor,
   });
+  const committedViewedFileIdsRef = useRef<ReadonlySet<string> | undefined>(viewedFileIds);
   const commandsRef = useRef<readonly AppCommand[]>([]);
   const navigationRef = useRef<ExtensionRuntimeNavigationBindings>(unavailableNavigation);
   const fileViewsCacheRef = useRef<{
     source: readonly DiffFile[];
+    viewedFileIds?: ReadonlySet<string>;
     views: ReturnType<typeof toReadOnlyFileViews>;
   } | null>(null);
 
-  // Cache public file objects until the underlying visible-file list changes.
-  const projectFileViews = useCallback((source: readonly DiffFile[]) => {
-    const cache = fileViewsCacheRef.current;
-    if (cache?.source === source) return cache.views;
+  // Cache public file objects until the underlying visible-file list or viewed marks change.
+  const projectFileViews = useCallback(
+    (source: readonly DiffFile[], viewed?: ReadonlySet<string>) => {
+      const cache = fileViewsCacheRef.current;
+      if (cache?.source === source && cache.viewedFileIds === viewed) return cache.views;
 
-    const views = toReadOnlyFileViews(source);
-    fileViewsCacheRef.current = { source, views };
-    return views;
-  }, []);
+      const views = toReadOnlyFileViews(source, viewed);
+      fileViewsCacheRef.current = { source, viewedFileIds: viewed, views };
+      return views;
+    },
+    [],
+  );
 
   // Commit liveness and review facts before AppHost publishes lifecycle events.
   useLayoutEffect(() => {
@@ -161,18 +168,30 @@ export function useExtensionRuntimeBridge({
     activeRegistryRef.current = extensions?.registry;
     activeReviewGenerationRef.current = reviewGeneration;
     committedSelectionRef.current = { files, getLayout, getSelection, getActiveLineCursor };
+    committedViewedFileIdsRef.current = viewedFileIds;
 
     return () => {
       // Layout cleanup closes the hard-remount window before the parent can publish a successor.
       appAliveRef.current = false;
     };
-  }, [extensions?.registry, files, getActiveLineCursor, getLayout, getSelection, reviewGeneration]);
+  }, [
+    extensions?.registry,
+    files,
+    getActiveLineCursor,
+    getLayout,
+    getSelection,
+    reviewGeneration,
+    viewedFileIds,
+  ]);
 
   const getCommittedFileViews = useCallback(
-    () => projectFileViews(committedSelectionRef.current.files),
+    () => projectFileViews(committedSelectionRef.current.files, committedViewedFileIdsRef.current),
     [projectFileViews],
   );
-  const getRenderFileViews = useCallback(() => projectFileViews(files), [files, projectFileViews]);
+  const getRenderFileViews = useCallback(
+    () => projectFileViews(files, viewedFileIds),
+    [files, projectFileViews, viewedFileIds],
+  );
 
   // Command controls survive content reloads but expire with the App or registry.
   const commandControls = useMemo(() => {
@@ -211,7 +230,7 @@ export function useExtensionRuntimeBridge({
     const current = committedSelectionRef.current;
     const { fileId, hunkIndex } = current.getSelection();
     return buildExtensionReviewSelection({
-      files: projectFileViews(current.files),
+      files: projectFileViews(current.files, committedViewedFileIdsRef.current),
       layout: current.getLayout(),
       selectedFileId: fileId,
       selectedHunkIndex: hunkIndex,
@@ -222,13 +241,13 @@ export function useExtensionRuntimeBridge({
   const getRenderSelection = useCallback(() => {
     const { fileId, hunkIndex } = getSelection();
     return buildExtensionReviewSelection({
-      files: projectFileViews(files),
+      files: projectFileViews(files, viewedFileIds),
       layout: getLayout(),
       selectedFileId: fileId,
       selectedHunkIndex: hunkIndex,
       lineCursor: getActiveLineCursor(),
     });
-  }, [files, getActiveLineCursor, getLayout, getSelection, projectFileViews]);
+  }, [files, getActiveLineCursor, getLayout, getSelection, projectFileViews, viewedFileIds]);
 
   const getSelectedFileId = useCallback(
     () => committedSelectionRef.current.getSelection().fileId,

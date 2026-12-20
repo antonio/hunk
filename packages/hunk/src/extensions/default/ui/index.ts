@@ -10,6 +10,7 @@ import registerBundledImagePreview from "./imagePreview";
 import registerBundledReviewInfo, { registerBundledComparisonReviewInfo } from "./reviewInfo";
 import registerBundledSearch from "./search";
 import registerBundledSidebar from "./sidebar";
+import registerBundledViewedFiles from "./viewedFiles";
 
 /** One bundled UI factory and the pane ids it must register, if any. */
 interface BundledUIFactory {
@@ -28,6 +29,7 @@ const factories: readonly BundledUIFactory[] = [
   },
   { id: "search", factory: registerBundledSearch, paneIds: [] },
   { id: "image-preview", factory: registerBundledImagePreview, paneIds: [] },
+  { id: "viewed-files", factory: registerBundledViewedFiles, paneIds: [] },
 ];
 let cachedRegistry: ExtensionRegistry | undefined;
 

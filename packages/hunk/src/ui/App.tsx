@@ -546,6 +546,7 @@ export function App({
   const extensionRuntime = useExtensionRuntimeBridge({
     extensions,
     files: filteredFiles,
+    viewedFileIds: review.viewedFileIds,
     getActiveLineCursor: getActiveExtensionLineCursor,
     getSelection: review.getSelection,
     getLayout: getResolvedLayout,
@@ -1957,6 +1958,8 @@ export function App({
             copyDecorations={copyDecorations}
             diffContentWidth={diffContentWidth}
             expandedGapsByFileId={review.expandedGapsByFileId}
+            viewedFileIds={review.viewedFileIds}
+            onToggleFileViewed={review.toggleFileViewed}
             fileViews={fileViewLayouts}
             files={filteredFiles}
             emptyStateMessage={

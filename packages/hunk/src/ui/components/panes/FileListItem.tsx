@@ -30,6 +30,10 @@ function getFileStateIcon(
   entry: FileListEntry,
   theme: ExtensionSidebarTheme,
 ): { icon: string; color: string } {
+  if (entry.viewed) {
+    return { icon: "✓", color: theme.badgeAdded };
+  }
+
   // A change type outside the shared vocabulary (a hand-built sidebar entry) shows no letter.
   const resolved = reviewFileChangeGlyph(entry.changeType, entry.isUntracked) as
     | ReturnType<typeof reviewFileChangeGlyph>
@@ -199,7 +203,9 @@ export const FileListItem = memo(function FileListItem({
         }}
       >
         {icon && <text fg={color}>{icon} </text>}
-        <text fg={theme.text}>{padText(fitText(entry.name, nameWidth, "…"), nameWidth)}</text>
+        <text fg={entry.viewed && !selected ? theme.muted : theme.text}>
+          {padText(fitText(entry.name, nameWidth, "…"), nameWidth)}
+        </text>
         {statsSectionWidth > 0 && (
           <box
             style={{

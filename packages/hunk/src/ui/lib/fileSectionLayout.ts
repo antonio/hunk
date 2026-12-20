@@ -157,6 +157,12 @@ export function findHeaderOwningFileSection(
     return null;
   }
 
+  // At the very top of the stream, a folded first file (sectionBottom === 0) still owns the
+  // pinned header even when fileGap is 0 and section 1's header starts at row 0.
+  if (scrollTop <= 0 && fileSectionLayouts[0]!.sectionBottom === 0) {
+    return fileSectionLayouts[0]!;
+  }
+
   // Choose the last header whose top has reached the viewport, so separator rows still belong
   // to the previous section until the next header itself takes over.
   let low = 0;

@@ -61,6 +61,7 @@ import type { ReviewAnnotationIndex, ReviewSelectionScope } from "../../core/rev
 import { projectReviewNoteSummary, reviewNoteListRecord } from "../../core/review/noteSummary";
 import {
   reviewFileKeysWithRetiredContent,
+  selectIsReviewFileViewed,
   selectNormalizedSelection,
   selectStoredReviewNoteById,
 } from "../../core/review/selectors";
@@ -514,6 +515,33 @@ export class ReviewSessionHost {
     if (intent) {
       this.applyIntent(intent);
     }
+  }
+
+  /**
+   * Mark or unmark one file as viewed at its current content identity.
+   *
+   * Returns false when the file id is not part of the mounted review.
+   */
+  setFileViewed(fileId: string, viewed: boolean): boolean {
+    const fileKey = this.fileKeyFor(fileId);
+    if (!fileKey) {
+      return false;
+    }
+
+    this.applyIntent({ type: "files/set-viewed", fileKey, viewed });
+    return true;
+  }
+
+  /** Flip one file's viewed mark at its current content identity. */
+  toggleFileViewed(fileId: string): boolean {
+    const fileKey = this.fileKeyFor(fileId);
+    if (!fileKey) {
+      return false;
+    }
+
+    const viewed = selectIsReviewFileViewed(this.store.getSnapshot(), fileKey);
+    this.applyIntent({ type: "files/set-viewed", fileKey, viewed: !viewed });
+    return true;
   }
 
   /**

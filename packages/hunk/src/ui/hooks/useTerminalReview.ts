@@ -35,6 +35,7 @@ import {
 import {
   selectActiveStoredReviewNote,
   selectExpandedGapIdsByFileKey,
+  selectIsReviewFileViewed,
   selectNavigableStoredReviewNotes,
   selectNormalizedSelection,
   selectThreadedStoredReviewNotes,
@@ -198,6 +199,9 @@ export interface TerminalReview {
   reviewNoteCount: number;
   reviewNoteSummaries: SessionNoteSummary[];
   showAgentNotes: boolean;
+  viewedFileIds: ReadonlySet<string>;
+  setFileViewed: (fileId: string, viewed: boolean) => boolean;
+  toggleFileViewed: (fileId: string) => boolean;
   userNotesByFileId: Record<string, UserReviewNote[]>;
   lineCursor: LineCursor | null;
   /** Read the current cursor synchronously between terminal key events. */
@@ -1199,6 +1203,32 @@ export function useTerminalReview({
     [fileIndex, files, state.liveNotes, state.userNotes],
   );
 
+  /** Runtime file ids currently marked viewed at their active content identity. */
+  const viewedFileIds = useMemo<ReadonlySet<string>>(() => {
+    const ids = new Set<string>();
+    if (!state.viewedFiles) {
+      return ids;
+    }
+
+    for (const file of state.document.files) {
+      if (!selectIsReviewFileViewed(state, file.key)) {
+        continue;
+      }
+      const diffFile = fileByKey.get(file.key);
+      if (diffFile) {
+        ids.add(diffFile.id);
+      }
+    }
+    return ids;
+  }, [fileByKey, state.document, state.viewedFiles]);
+
+  const setFileViewed = useCallback(
+    (fileId: string, viewed: boolean) => host.setFileViewed(fileId, viewed),
+    [host],
+  );
+
+  const toggleFileViewed = useCallback((fileId: string) => host.toggleFileViewed(fileId), [host]);
+
   return {
     allFiles,
     semanticFileIdentityByFileId,
@@ -1262,6 +1292,9 @@ export function useTerminalReview({
     selectVisibleHunk,
     setShowAgentNotes,
     toggleAgentNotes,
+    viewedFileIds,
+    setFileViewed,
+    toggleFileViewed,
     startUserNote,
     startUserNoteEdit,
     startUserNoteReply,

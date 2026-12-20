@@ -299,6 +299,7 @@ export function DiffPane({
   files,
   emptyStateMessage = REVIEW_EMPTY_MESSAGE,
   visibleHunkIndexesByFileId,
+  viewedFileIds,
   semanticFileIdentities,
   lineHighlights = EMPTY_LINE_HIGHLIGHTS,
   headerLabelWidth,
@@ -356,6 +357,7 @@ export function DiffPane({
   onSaveDraftNote,
   draftSaveKeyLabel,
   onStartUserNoteAtHunk,
+  onToggleFileViewed,
   onUpdateDraftNote,
   onBlurDraftNote,
   onCancelDraftNote,
@@ -384,6 +386,8 @@ export function DiffPane({
   emptyStateMessage?: string;
   /** Optional extension-owned hunk projection keyed by runtime file id. */
   visibleHunkIndexesByFileId?: ReadonlyMap<string, ReadonlySet<number>> | null;
+  /** Runtime file ids marked viewed at their current content identity; rendered folded. */
+  viewedFileIds?: ReadonlySet<string>;
   /** Already-projected semantic identities for selection invalidation. */
   semanticFileIdentities?: readonly string[];
   /** Validated extension line marks, keyed by file id. */
@@ -455,6 +459,7 @@ export function DiffPane({
   /** Live chord for the draft save action; omitted when unbound. */
   draftSaveKeyLabel?: string;
   onStartUserNoteAtHunk?: StartUserNoteAtHunk;
+  onToggleFileViewed?: (fileId: string) => void;
   onUpdateDraftNote?: (body: string) => void;
   onBlurDraftNote?: () => void;
   onCancelDraftNote?: () => void;
@@ -1100,6 +1105,19 @@ export function DiffPane({
   const baseSectionGeometry = useMemo(
     () =>
       files.map((file) => {
+        if (viewedFileIds?.has(file.id)) {
+          return {
+            bodyHeight: 0,
+            hunkAnchorRows: new Map(),
+            hunkBounds: new Map(),
+            hunkSpans: file.metadata.hunks,
+            lineNumberDigits: 1,
+            plannedRows: [],
+            rowBounds: [],
+            rowBoundsByKey: new Map(),
+            rowBoundsByStableKey: new Map(),
+          };
+        }
         const plannedFileView = fileViewRenderPlans.get(file.id);
         if (plannedFileView) {
           return measureFileViewGeometry({
@@ -1138,6 +1156,7 @@ export function DiffPane({
       sourceStatusByFileId,
       tabWidth,
       theme,
+      viewedFileIds,
       visibleHunkIndexesByFileId,
       wrapLines,
     ],
@@ -1152,7 +1171,7 @@ export function DiffPane({
   const sectionGeometry = useMemo(
     () =>
       files.map((file, index) => {
-        if (fileViewRenderPlans.has(file.id)) {
+        if (viewedFileIds?.has(file.id) || fileViewRenderPlans.has(file.id)) {
           return baseSectionGeometry[index]!;
         }
         const notes = allAgentNotesByFile.get(file.id) ?? EMPTY_VISIBLE_AGENT_NOTES;
@@ -1190,6 +1209,7 @@ export function DiffPane({
       sourceStatusByFileId,
       tabWidth,
       theme,
+      viewedFileIds,
       visibleHunkIndexesByFileId,
       wrapLines,
     ],
@@ -2565,7 +2585,11 @@ export function DiffPane({
                 headerLabelWidth={headerLabelWidth}
                 headerStatsWidth={headerStatsWidth}
                 theme={theme}
+                viewed={viewedFileIds?.has(pinnedHeaderFile.id) ?? false}
                 onSelect={() => onSelectFile(pinnedHeaderFile.id)}
+                onToggleViewed={
+                  onToggleFileViewed ? () => onToggleFileViewed(pinnedHeaderFile.id) : undefined
+                }
               />
             </box>
           ) : null}
@@ -2641,6 +2665,7 @@ export function DiffPane({
                         sectionGeometry={sectionGeometry[index]}
                         separatorWidth={separatorWidth}
                         showHeader={shouldRenderInStreamFileHeader(index)}
+                        viewed={viewedFileIds?.has(file.id) ?? false}
                         separatorHeight={index > 0 ? fileGap : 0}
                         showLineNumbers={showLineNumbers}
                         showHunkHeaders={showHunkHeaders}
@@ -2676,6 +2701,9 @@ export function DiffPane({
                             : undefined
                         }
                         onSelect={selectFileCallback(file.id)}
+                        onToggleViewed={
+                          onToggleFileViewed ? () => onToggleFileViewed(file.id) : undefined
+                        }
                         onToggleGap={(gapKey) => onToggleGap(file.id, gapKey)}
                       />
                     );
