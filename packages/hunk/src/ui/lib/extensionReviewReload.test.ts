@@ -1,6 +1,7 @@
 import { describe, expect, mock, test } from "bun:test";
 import { createExtensionReviewReloadControls } from "./extensionReviewReload";
 import { createExtensionReviewNoteControls } from "../../extensions/reviewNotes";
+import { createExtensionReviewViewedControls } from "../../extensions/reviewViewed";
 
 describe("createExtensionReviewReloadControls", () => {
   test("forwards a live request and preserves the host result", async () => {
@@ -9,6 +10,11 @@ describe("createExtensionReviewReloadControls", () => {
     const controls = createExtensionReviewReloadControls({
       isLive: () => true,
       requestReload,
+      snapshot: () => null,
+      viewed: createExtensionReviewViewedControls({
+        isLive: () => false,
+        getReview: () => undefined,
+      }),
       notes: createExtensionReviewNoteControls({ isLive: () => false, getReview: () => undefined }),
     });
 
@@ -22,6 +28,11 @@ describe("createExtensionReviewReloadControls", () => {
     const controls = createExtensionReviewReloadControls({
       isLive: () => false,
       requestReload,
+      snapshot: () => null,
+      viewed: createExtensionReviewViewedControls({
+        isLive: () => false,
+        getReview: () => undefined,
+      }),
       notes: createExtensionReviewNoteControls({ isLive: () => false, getReview: () => undefined }),
     });
 

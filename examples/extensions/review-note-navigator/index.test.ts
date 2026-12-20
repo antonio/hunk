@@ -25,6 +25,7 @@ function createTestSnapshot(): ExtensionReviewSnapshot {
           partial: false,
         }),
         contentIdentity: "sha256:alpha",
+        viewed: false,
       }),
     ]),
     notes: Object.freeze([

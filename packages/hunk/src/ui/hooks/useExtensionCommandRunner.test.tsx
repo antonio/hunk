@@ -29,6 +29,7 @@ const navigation = {} as ExtensionReviewNavigation;
 const panes = {} as ExtensionPaneControls;
 const review: ExtensionReviewControls = {
   notes: createExtensionReviewNoteControls({ isLive: () => false, getReview: () => undefined }),
+  setFileViewed: () => ({ ok: false, code: "unavailable", message: "unavailable" }),
   snapshot: () => null,
   setPresentationScope: () => false,
   clearPresentationScope: () => undefined,
@@ -186,6 +187,7 @@ describe("useExtensionCommandRunner", () => {
             isLive: () => false,
             getReview: () => undefined,
           }),
+          setFileViewed: () => ({ ok: false, code: "unavailable", message: "unavailable" }),
           snapshot: () => null,
           setPresentationScope: (scope) => {
             if (owner !== generation || scope.generation !== generation) return false;

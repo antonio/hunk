@@ -9,14 +9,20 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { emitExtensionEvent } from "../../extensions/events";
-import { diffExtensionReviewNotes } from "../../extensions/reviewSnapshot";
+import {
+  diffExtensionReviewNotes,
+  diffExtensionReviewViewedFiles,
+} from "../../extensions/reviewSnapshot";
 import type { LayoutMode } from "../../core/run/commandInputs";
 import type {
   ExtensionEventPayloads,
+  ExtensionReviewSnapshotFile,
   ExtensionReviewSnapshotNote,
+  ExtensionViewedChangeOrigin,
 } from "../../extension-api/types";
 import type { ExtensionDiffFile, ExtensionLoadResult } from "../../extensions/types";
 
+const EMPTY_REVIEW_FILES: readonly ExtensionReviewSnapshotFile[] = [];
 const EMPTY_REVIEW_NOTES: readonly ExtensionReviewSnapshotNote[] = [];
 
 /** Trailing delay that collapses rapid review navigation into one settled selection event. */
@@ -56,7 +62,10 @@ export function useExtensionReviewEvents({
   layoutMode,
   resolvedLayout,
   reviewGeneration = "",
+  reviewFiles = EMPTY_REVIEW_FILES,
   reviewNotes = EMPTY_REVIEW_NOTES,
+  resolveViewedChangeOrigin,
+  onViewedChangesFlushed,
   scheduler = defaultScheduler,
   selectedFile,
   selectedFileId,
@@ -68,7 +77,10 @@ export function useExtensionReviewEvents({
   layoutMode: LayoutMode;
   resolvedLayout: Exclude<LayoutMode, "auto">;
   reviewGeneration?: string;
+  reviewFiles?: readonly ExtensionReviewSnapshotFile[];
   reviewNotes?: readonly ExtensionReviewSnapshotNote[];
+  resolveViewedChangeOrigin?: (fileKey: string, viewed: boolean) => ExtensionViewedChangeOrigin;
+  onViewedChangesFlushed?: () => void;
   scheduler?: ExtensionReviewEventScheduler;
   selectedFile: ExtensionDiffFile | null | undefined;
   selectedFileId: string | null;
@@ -170,6 +182,44 @@ export function useExtensionReviewEvents({
     }
     reportedNotesRef.current = { extensions, generation: reviewGeneration, notes: reviewNotes };
   }, [extensions, reviewGeneration, reviewNotes]);
+
+  const reportedFilesRef = useRef<
+    | {
+        extensions: ExtensionLoadResult | undefined;
+        generation: string;
+        files: readonly ExtensionReviewSnapshotFile[];
+      }
+    | undefined
+  >(undefined);
+  useEffect(() => {
+    const reported = reportedFilesRef.current;
+    if (
+      reported &&
+      reported.extensions === extensions &&
+      reported.generation === reviewGeneration
+    ) {
+      const changes = diffExtensionReviewViewedFiles(
+        reported.files,
+        reviewFiles,
+        resolveViewedChangeOrigin,
+      );
+      for (const change of changes) {
+        emitExtensionEvent(extensions, "file_viewed_changed", change);
+      }
+      if (changes.length > 0) {
+        onViewedChangesFlushed?.();
+      }
+    } else if (reported) {
+      onViewedChangesFlushed?.();
+    }
+    reportedFilesRef.current = { extensions, generation: reviewGeneration, files: reviewFiles };
+  }, [
+    extensions,
+    onViewedChangesFlushed,
+    resolveViewedChangeOrigin,
+    reviewFiles,
+    reviewGeneration,
+  ]);
 
   // Seed each runtime's initial filter without reporting it as a change.
   const reportedFilterRef = useRef<RegistryProjectionBaseline<string> | undefined>(undefined);

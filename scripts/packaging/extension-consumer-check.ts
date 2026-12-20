@@ -50,8 +50,10 @@ import type {
   ExtensionReviewNoteCreateInput,
   ExtensionReviewNoteWriteResult,
   ExtensionReviewNoteStoreTarget,
+  ExtensionReviewViewedWriteResult,
   ExtensionStoredReviewNoteRecord,
   ExtensionVcsFileBytesReader,
+  ExtensionViewedChangeOrigin,
   HunkExtensionAPI,
 } from "hunkdiff/extension";
 
@@ -100,6 +102,23 @@ export function writeNote(ctx: ExtensionCommandContext): string {
   if (!result.ok) return result.code;
   ctx.review.notes.update(result.note.id, { summary: "Checked" }, { as: "agent" });
   return ctx.review.notes.remove(result.note.id).ok ? "removed" : "kept";
+}
+export function syncViewed(hunk: HunkExtensionAPI) {
+  hunk.on("changeset_loaded", (_event, ctx) => {
+    const snap = ctx.review.snapshot();
+    const first = snap?.files[0];
+    if (!first) return;
+    const isViewed: boolean = first.viewed;
+    const write: ExtensionReviewViewedWriteResult = ctx.review.setFileViewed(
+      first.fileKey,
+      !isViewed,
+    );
+    void write;
+  });
+  hunk.on("file_viewed_changed", (event) => {
+    const origin: ExtensionViewedChangeOrigin = event.origin;
+    void (origin + event.filePath + event.contentIdentity + String(event.viewed));
+  });
 }
 export function registerStore(hunk: HunkExtensionAPI) {
   hunk.registerNoteStore({

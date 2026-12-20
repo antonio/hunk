@@ -18,6 +18,7 @@ import type {
 } from "../extension-api/types";
 import { summarizeHunk } from "../core/changeset/hunkSummary";
 import { createExtensionReviewNoteControls } from "./reviewNotes";
+import { createExtensionReviewViewedControls } from "./reviewViewed";
 
 /**
  * How long `shutdown` handlers may run before Hunk exits anyway.
@@ -368,7 +369,13 @@ function unavailableReviewReloadControls(
   result: ExtensionLoadResult,
   extensionId: string,
 ): ExtensionEventReviewControls {
+  const unavailableViewed = createExtensionReviewViewedControls({
+    isLive: () => false,
+    getReview: () => undefined,
+  });
   return {
+    snapshot: () => null,
+    setFileViewed: unavailableViewed.setFileViewed,
     notes: createExtensionReviewNoteControls({
       isLive: () => false,
       getReview: () => undefined,

@@ -2213,6 +2213,17 @@ example writes the complete value as JSON and demonstrates this stale-work check
 the complete note inventory, authoritative anchors, a selector dialog, and guarded navigation
 to currently visible files.
 
+#### Viewed files
+
+`ExtensionReviewSnapshotFile.viewed` reports whether the reviewer marked a file viewed at its
+current `contentIdentity`. Command, lifecycle, and bus handlers all receive
+`ctx.review.snapshot()` and `ctx.review.setFileViewed(fileKey, viewed)` on `ctx.review`, so an
+extension such as a GitHub Viewed sync can pull remote state on `changeset_loaded` or
+`session_reload` and fold matching files immediately without a keypress. Writes go through core's
+`files/set-viewed` intent, stay shared with browser reviews and `hunk resume`, and return
+`{ ok: true, changed }` or a structured refusal (`unavailable`, `file-not-found`,
+`invalid-input`).
+
 #### Writing notes
 
 `ctx.review.notes` creates, edits, and removes notes on the live review (API version 34). It is
@@ -2504,23 +2515,24 @@ normal cancel value, and workspace reads or not-yet-started writes return
 filesystem write starts, it reports its actual outcome and success reconciles
 the review then active.
 
-| Event                  | Payload                                              | When                                                      |
-| ---------------------- | ---------------------------------------------------- | --------------------------------------------------------- |
-| `startup`              | `{ cwd }`                                            | once per loaded instance, after its review UI mounts      |
-| `changeset_loaded`     | `{ changeset }`                                      | first load and every reload                               |
-| `command_executed`     | `{ commandId, canonicalCommandId? }`                 | after a named command dispatches in this terminal host    |
-| `selection_changed`    | `{ fileId, hunkIndex }`                              | when the review selection settles (debounced ~150ms)      |
-| `file_viewed`          | `{ file, hunkIndex }`                                | when selection settles on a file or a reload replaces it  |
-| `hunk_viewed`          | `{ file, hunkIndex }`                                | when selection settles on a different hunk                |
-| `filter_changed`       | `{ filter }`                                         | whenever the file-filter query changes                    |
-| `theme_changed`        | `{ themeId }`                                        | when the user commits a new theme                         |
-| `layout_changed`       | `{ mode, layout, canonicalMode?, canonicalLayout? }` | mode or responsive split/unified layout changes           |
-| `watch_reload_pending` | `{}`                                                 | watcher observed a change before its reload check         |
-| `note_created`         | `{ note }`                                           | a user saves an inline review note                        |
-| `note_edited`          | `{ note }`                                           | a draft body changes or an existing note is saved         |
-| `note_changed`         | `{ kind, note }`                                     | a saved ReviewStore note is created, updated, or removed  |
-| `session_reload`       | `{ changeset, reason }`                              | on every session reload                                   |
-| `shutdown`             | `{}`                                                 | before instance replacement or exit, with a short timeout |
+| Event                  | Payload                                                  | When                                                        |
+| ---------------------- | -------------------------------------------------------- | ----------------------------------------------------------- |
+| `startup`              | `{ cwd }`                                                | once per loaded instance, after its review UI mounts        |
+| `changeset_loaded`     | `{ changeset }`                                          | first load and every reload                                 |
+| `command_executed`     | `{ commandId, canonicalCommandId? }`                     | after a named command dispatches in this terminal host      |
+| `selection_changed`    | `{ fileId, hunkIndex }`                                  | when the review selection settles (debounced ~150ms)        |
+| `file_viewed`          | `{ file, hunkIndex }`                                    | when selection settles on a file or a reload replaces it    |
+| `hunk_viewed`          | `{ file, hunkIndex }`                                    | when selection settles on a different hunk                  |
+| `filter_changed`       | `{ filter }`                                             | whenever the file-filter query changes                      |
+| `theme_changed`        | `{ themeId }`                                            | when the user commits a new theme                           |
+| `layout_changed`       | `{ mode, layout, canonicalMode?, canonicalLayout? }`     | mode or responsive split/unified layout changes             |
+| `watch_reload_pending` | `{}`                                                     | watcher observed a change before its reload check           |
+| `note_created`         | `{ note }`                                               | a user saves an inline review note                          |
+| `note_edited`          | `{ note }`                                               | a draft body changes or an existing note is saved           |
+| `note_changed`         | `{ kind, note }`                                         | a saved ReviewStore note is created, updated, or removed    |
+| `file_viewed_changed`  | `{ fileKey, filePath, contentIdentity, viewed, origin }` | a file's viewed mark changed through the UI or an extension |
+| `session_reload`       | `{ changeset, reason }`                                  | on every session reload                                     |
+| `shutdown`             | `{}`                                                     | before instance replacement or exit, with a short timeout   |
 
 A newly mounted extension instance receives `startup` before its first
 `changeset_loaded`; reloads then deliver `changeset_loaded` before
@@ -2581,6 +2593,12 @@ Drafts never appear. A TUI save therefore emits both `note_created` (or
 `note_changed`; listen for `session_reload` to invalidate extension-owned state,
 then read `ctx.review.snapshot()` from a later command when it needs the complete
 current saved-note record.
+
+`file_viewed_changed` fires when a file's viewed mark flips within the same
+`contentIdentity`. `origin` is `"user"` when toggled from the terminal or browser UI and
+`"extension"` when written through `ctx.review.setFileViewed`, so sync extensions can push only
+user toggles without maintaining an import-loop guard. Reloads that clear stale marks do not emit
+`file_viewed_changed`; read `ctx.review.snapshot()` after `session_reload` to reconcile.
 
 `shutdown` handlers get a short window (250ms) to finish before Hunk replaces
 the extension registry or exits anyway, so make cleanup prompt and idempotent.

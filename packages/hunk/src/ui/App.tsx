@@ -39,7 +39,10 @@ import {
 import type { CliInput, CursorLine, LayoutMode } from "../core/run/commandInputs";
 import { sanitizeTerminalLine } from "../lib/terminalText";
 import { resolveExtensionKeyboardModes, resolveExtensionSessionOptions } from "../extensions/apply";
-import { projectExtensionReviewNotes } from "../extensions/reviewSnapshot";
+import {
+  projectExtensionReviewFiles,
+  projectExtensionReviewNotes,
+} from "../extensions/reviewSnapshot";
 import type { ExtensionNotifyType, ExtensionLoadResult } from "../extensions/types";
 import type { ReviewProducer } from "../app/review/producer";
 import { buildReviewPresentationDefaults, buildReviewSharedState } from "../app/review/sharedState";
@@ -522,6 +525,24 @@ export function App({
   );
   const resolvedLayoutRef = useRef<ExtensionCanonicalResolvedLayout>("unified");
   const getResolvedLayout = useCallback(() => resolvedLayoutRef.current, []);
+  const pendingExtensionViewedOriginsRef = useRef<Map<string, boolean>>(new Map());
+  const recordExtensionViewedChange = useCallback(
+    ({ fileKey, viewed }: { fileKey: string; viewed: boolean }) => {
+      pendingExtensionViewedOriginsRef.current.set(fileKey, viewed);
+    },
+    [],
+  );
+  const resolveViewedChangeOrigin = useCallback((fileKey: string, viewed: boolean) => {
+    const pending = pendingExtensionViewedOriginsRef.current;
+    if (pending.get(fileKey) === viewed) {
+      pending.delete(fileKey);
+      return "extension" as const;
+    }
+    return "user" as const;
+  }, []);
+  const clearPendingViewedOrigins = useCallback(() => {
+    pendingExtensionViewedOriginsRef.current.clear();
+  }, []);
   const extensionRuntime = useExtensionRuntimeBridge({
     extensions,
     files: filteredFiles,
@@ -530,6 +551,7 @@ export function App({
     getLayout: getResolvedLayout,
     reviewGeneration: bootstrap,
     reviewProducer,
+    onExtensionViewedChange: recordExtensionViewedChange,
     createPresentationControls: presentationScope.createControls,
   });
   const {
@@ -539,6 +561,8 @@ export function App({
     createPresentationControls: createExtensionPresentationControls,
     createReviewControls: createExtensionReviewControls,
     createNoteControls: createExtensionNoteControls,
+    createViewedControls: createExtensionViewedControls,
+    readReviewSnapshot,
     getCommittedFileViews: getExtensionFileViews,
     getRenderFileViews: getRenderExtensionFileViews,
     getRenderSelection: getRenderExtensionSelection,
@@ -812,13 +836,17 @@ export function App({
     return createExtensionReviewReloadControls({
       isLive: lease.isLive,
       requestReload: () => onRequestExtensionReviewReload(bootstrap),
+      snapshot: readReviewSnapshot,
+      viewed: createExtensionViewedControls(),
       notes: createExtensionNoteControls(),
     });
   }, [
     bootstrap,
     createExtensionNoteControls,
+    createExtensionViewedControls,
     createReviewCapabilityLease,
     onRequestExtensionReviewReload,
+    readReviewSnapshot,
   ]);
 
   useExtensionEventContextProvider({
@@ -950,6 +978,11 @@ export function App({
   );
   resolvedLayoutRef.current = resolvedLayout;
 
+  const storeSnapshotForEvents = review.store.getSnapshot();
+  const reviewFilesForEvents = useMemo(
+    () => projectExtensionReviewFiles(storeSnapshotForEvents),
+    [storeSnapshotForEvents.document, storeSnapshotForEvents.viewedFiles],
+  );
   const reviewNotes = useMemo(
     () => projectExtensionReviewNotes(review.store.getSnapshot()),
     [review.stateRevision, review.store],
@@ -961,7 +994,10 @@ export function App({
       layoutMode,
       resolvedLayout,
       reviewGeneration: bootstrap.changeset.id,
+      reviewFiles: reviewFilesForEvents,
       reviewNotes,
+      resolveViewedChangeOrigin,
+      onViewedChangesFlushed: clearPendingViewedOrigins,
       selectedFile,
       selectedFileId,
       selectedHunkIndex,
